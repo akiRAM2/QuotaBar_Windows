@@ -54,7 +54,13 @@ public sealed class DetailsWindow : Window
         PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) HidePanel(); };
         SourceInitialized += (_, _) =>
             Native.AddExStyle(new WindowInteropHelper(this).Handle, Native.WS_EX_TOOLWINDOW, Native.WS_EX_APPWINDOW);
-        model.Changed += () => { if (IsVisible) Update(); };
+        model.Changed += () =>
+        {
+            if (!IsVisible) return;
+            Update();
+            // Collapsing or expanding a card changes the content height; shrink or grow the panel to fit.
+            if (_band is { } band) Dispatcher.BeginInvoke(() => { if (IsVisible) Position(band); });
+        };
     }
 
     public void HidePanel()
@@ -123,6 +129,8 @@ public sealed class DetailsWindow : Window
         var shadow = (int)Math.Round(ShadowMargin * scale);
         var frame = Placement(band.ScreenRect, (int)Math.Ceiling((PanelWidth + 2 * ShadowMargin) * scale),
             (int)Math.Ceiling(desiredDip * scale), work, band.TaskbarAtTop, Math.Max(0, (int)(8 * scale) - shadow), Math.Max(0, (int)(6 * scale) - shadow));
+        if (Native.GetWindowRect(hwnd, out var current) && current.Left == frame.Left && current.Top == frame.Top
+            && current.Width == frame.Width && current.Height == frame.Height) return;
         Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, frame.Left, frame.Top, frame.Width, frame.Height, Native.SWP_SHOWWINDOW);
     }
 
