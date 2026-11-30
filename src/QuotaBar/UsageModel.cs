@@ -190,6 +190,12 @@ public sealed class UsageModel
 
     public string? Error(Provider provider) => _errors.GetValueOrDefault(provider);
 
+    /// <summary>Preview renders only.</summary>
+    internal void ReplacePreviewSnapshot(UsageSnapshot snapshot)
+    {
+        if (_isPreview) _snapshots[snapshot.Provider] = snapshot;
+    }
+
     public bool IsStale(Provider provider)
     {
         if (Snapshot(provider) is not { } snapshot) return false;

@@ -15,11 +15,32 @@ public static class QuotaStyle
         return percent <= t.Red ? QuotaLevel.Red : percent <= t.Yellow ? QuotaLevel.Yellow : QuotaLevel.Green;
     }
 
+    /// <summary>
+    /// Fraction of the bar to fill (0–1). When the quota is used up (shown as 0% remaining), the whole bar
+    /// is filled so the exhausted state stands out instead of looking like an empty track.
+    /// </summary>
+    public static double BarFraction(double usedPercent, bool showsRemaining)
+    {
+        if (IsExhausted(usedPercent)) return 1;
+        return Math.Clamp((showsRemaining ? 100 - usedPercent : usedPercent) / 100, 0, 1);
+    }
+
+    /// <summary>The quota is used up: it is shown as 0% remaining (100% used).</summary>
+    public static bool IsExhausted(double usedPercent) =>
+        Math.Round(100 - usedPercent, MidpointRounding.AwayFromZero) <= 0;
+
+    /// <summary>Bar color for a window. A used-up quota (shown as 0% remaining) is always red.</summary>
+    public static QuotaLevel LevelFor(double usedPercent, WarningThresholds? thresholds = null)
+    {
+        return IsExhausted(usedPercent) ? QuotaLevel.Red : ForRemaining(100 - usedPercent, thresholds);
+    }
+
     public static Color ColorOf(QuotaLevel level) => level switch
     {
         QuotaLevel.Green => Color.FromRgb(38, 194, 87),
         QuotaLevel.Yellow => Color.FromRgb(250, 196, 15),
-        _ => Color.FromRgb(247, 61, 61),
+        // Darker, orange-leaning red (#D84315) so it differs from green/yellow by lightness too (color-vision friendly).
+        _ => Color.FromRgb(216, 67, 21),
     };
 
     public static SolidColorBrush Brush(Color color, double opacity = 1)

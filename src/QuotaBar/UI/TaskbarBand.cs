@@ -60,14 +60,18 @@ public static class BandArtwork
 
                 var track = new Rect(offset + 32 * u, barTop * u, 18 * u, 4 * u);
                 dc.DrawRoundedRectangle(QuotaStyle.Brush(label, 0.16), null, track, 2 * u, 2 * u);
-                if (remaining is { } r && displayed is { } d && d > 0)
+                var fraction = window is null ? 0 : QuotaStyle.BarFraction(window.UsedPercent, model.ShowsRemaining);
+                if (remaining is { } r && fraction > 0)
                 {
-                    var fill = QuotaStyle.Brush(QuotaStyle.ColorOf(QuotaStyle.ForRemaining(r, model.WarningThresholds)), dim ? 0.5 : 1);
-                    dc.DrawRoundedRectangle(fill, null, new Rect(track.X, track.Y, track.Width * d / 100, track.Height), 2 * u, 2 * u);
+                    var fill = QuotaStyle.Brush(QuotaStyle.ColorOf(QuotaStyle.LevelFor(100 - r, model.WarningThresholds)), dim ? 0.5 : 1);
+                    dc.DrawRoundedRectangle(fill, null, new Rect(track.X, track.Y, track.Width * fraction, track.Height), 2 * u, 2 * u);
                 }
 
                 var value = (displayed is { } shown ? $"{(int)Math.Round(shown, MidpointRounding.AwayFromZero)}%" : "—") + (dim ? "*" : "");
-                var valueText = Text(value, Mono, 8 * u, textBrush, pixelsPerDip);
+                // A used-up quota also shows its number in red.
+                var valueBrush = window is not null && QuotaStyle.IsExhausted(window.UsedPercent)
+                    ? QuotaStyle.Brush(QuotaStyle.ColorOf(QuotaLevel.Red), dim ? 0.55 : 1) : textBrush;
+                var valueText = Text(value, Mono, 8 * u, valueBrush, pixelsPerDip);
                 dc.DrawText(valueText, new Point(offset + 53 * u, center - valueText.Height / 2));
             }
         }

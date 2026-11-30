@@ -77,4 +77,33 @@ public class WarningThresholdsTests
         Assert.False(schedule.IsDue(Provider.Claude, new PollingConfiguration { IntervalMinutes = 20 }, none, now.AddSeconds(1199)));
         Assert.True(schedule.IsDue(Provider.Claude, new PollingConfiguration { IntervalMinutes = 20 }, none, now.AddSeconds(1200)));
     }
+
+    [Theory]
+    [InlineData(100, true, 1)]     // 0% remaining -> full bar
+    [InlineData(99.7, true, 1)]    // shown as 0% -> full bar
+    [InlineData(100, false, 1)]    // 100% used -> full bar either way
+    [InlineData(99, true, 0.01)]   // 1% remaining -> 1% bar
+    [InlineData(76, true, 0.24)]
+    [InlineData(76, false, 0.76)]
+    [InlineData(0, false, 0)]      // nothing used in usage view -> empty
+    public void BarFillsCompletelyWhenQuotaIsUsedUp(double used, bool showsRemaining, double expected) =>
+        Assert.Equal(expected, QuotaStyle.BarFraction(used, showsRemaining), 6);
+
+    [Fact]
+    public void ExhaustedBarIsRedEvenWithZeroRedThreshold()
+    {
+        var t = new WarningThresholds(25, 0);
+        Assert.Equal(QuotaLevel.Red, QuotaStyle.LevelFor(100, t));
+        Assert.Equal(QuotaLevel.Red, QuotaStyle.LevelFor(99.7, t));   // shown as 0%
+        Assert.Equal(QuotaLevel.Yellow, QuotaStyle.LevelFor(99, t));  // 1% left
+        Assert.Equal(QuotaLevel.Green, QuotaStyle.LevelFor(50, t));
+    }
+
+    [Theory]
+    [InlineData(100, true)]
+    [InlineData(99.6, true)]   // shown as 0%
+    [InlineData(99.4, false)]  // shown as 1%
+    [InlineData(0, false)]
+    public void ExhaustedMatchesTheDisplayedZero(double used, bool expected) =>
+        Assert.Equal(expected, QuotaStyle.IsExhausted(used));
 }

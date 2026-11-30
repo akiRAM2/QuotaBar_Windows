@@ -506,13 +506,14 @@ public sealed class DetailsWindow : Window
             var valid = window is not null && !window.IsExpired(_model.Now) ? window : null;
             var usage = valid?.UsedPercent ?? 0;
             var remaining = 100 - usage;
-            var displayed = _model.ShowsRemaining ? remaining : usage;
+            var fraction = valid is null ? 0 : QuotaStyle.BarFraction(usage, _model.ShowsRemaining);
             value.Text = UsageFormatting.Percentage(window, _model.ShowsRemaining, _model.Now);
+            value.Foreground = valid is not null && QuotaStyle.IsExhausted(valid.UsedPercent)
+                ? p.B(QuotaStyle.ColorOf(QuotaLevel.Red)) : p.B(p.Primary);
             unit.Text = _model.ShowsRemaining ? "残り" : "使用";
-            fill.Background = p.B(QuotaStyle.ColorOf(QuotaStyle.ForRemaining(remaining, _model.WarningThresholds)));
-            fill.Visibility = valid is null ? Visibility.Collapsed : Visibility.Visible;
-            fill.Width = Math.Max(0, track.ActualWidth > 0 ? track.ActualWidth : PanelWidth - 72) * displayed / 100;
-            fill.Visibility = valid is null || displayed <= 0 ? Visibility.Collapsed : Visibility.Visible;
+            fill.Background = p.B(QuotaStyle.ColorOf(QuotaStyle.LevelFor(usage, _model.WarningThresholds)));
+            fill.Width = Math.Max(0, track.ActualWidth > 0 ? track.ActualWidth : PanelWidth - 72) * fraction;
+            fill.Visibility = fraction <= 0 ? Visibility.Collapsed : Visibility.Visible;
             countdown.Text = window is null ? "使用枠の受信待ち" : UsageFormatting.Countdown(window.ResetsAt, _model.Now);
             resetAt.Text = valid?.ResetsAt is { } reset ? reset.ToLocalTime().ToString("M月d日 H:mm") : "";
         }

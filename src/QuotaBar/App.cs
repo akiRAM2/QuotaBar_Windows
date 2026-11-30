@@ -103,6 +103,12 @@ public sealed class App : Application
             ShowsRemaining = !args.Contains("--usage-view"),
             WarningSettingsExpanded = args.Contains("--expanded-settings"),
         };
+        if (args.Contains("--exhausted-preview"))
+        {
+            var now = DateTimeOffset.Now;
+            model.ReplacePreviewSnapshot(new UsageSnapshot(Provider.Claude, now)
+            { FiveHour = new(100, now.AddSeconds(3780)), Weekly = new(99.7, now.AddSeconds(142_200)) });
+        }
         if (args.Contains("--hide-all"))
             foreach (var provider in ProviderInfo.All)
                 model.SetConfiguration(provider, new PollingConfiguration { IsEnabled = false });
