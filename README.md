@@ -1,7 +1,7 @@
 # QuotaBar for Windows
 
 Codex・Claude Code・Google Antigravityの5時間／週間の使用枠を、Windows 11のタスクバーにアイコンと短い横バーで表示するアプリです。
-macOS版 [akiRAM2/QuotaBar](https://github.com/akiRAM2/QuotaBar) のWindows移植です（`0bcad4f` 時点の機能に対応）。
+macOS版はこちら☞ [akiRAM2/QuotaBar](https://github.com/akiRAM2/QuotaBar)
 
 ## 📥 [最新版をダウンロード](https://github.com/akiRAM2/QuotaBar_Windows/releases/latest/download/QuotaBar-win-x64.zip)
 
