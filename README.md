@@ -58,7 +58,10 @@ Windows 11にはタスクバーへ独自の領域を埋め込む仕組み（デ�
 
 ## インストール
 
-[Releases](https://github.com/akiRAM2/QuotaBar_Windows/releases) の `QuotaBar-win-x64.zip` を展開し、`QuotaBar.exe` を起動します。.NETランタイムを同梱しているので、別途インストールは不要です。
+**[最新版をダウンロード（QuotaBar-win-x64.zip）](https://github.com/akiRAM2/QuotaBar_Windows/releases/latest/download/QuotaBar-win-x64.zip)**
+（変更点は [最新のリリースページ](https://github.com/akiRAM2/QuotaBar_Windows/releases/latest) を参照）
+
+zip を展開し、`QuotaBar.exe` を起動します。.NETランタイムを同梱しているので、別途インストールは不要です。
 
 コード署名をしていないため、初回起動時にSmartScreenの警告が出る場合があります。「詳細情報」→「実行」で起動できます。
 
