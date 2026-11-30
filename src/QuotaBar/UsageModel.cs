@@ -1,0 +1,224 @@
+using System.Windows.Threading;
+using Microsoft.Win32;
+using QuotaBar.Clients;
+using QuotaBar.Core;
+
+namespace QuotaBar;
+
+/// <summary>Main-thread state shared by the taskbar band and the details panel.</summary>
+public sealed class UsageModel
+{
+    private readonly Dictionary<Provider, UsageSnapshot?> _snapshots = [];
+    private readonly Dictionary<Provider, string?> _errors = [];
+    private readonly HashSet<Provider> _refreshing = [];
+    private readonly PollingSchedule _schedule = new();
+    private readonly AppSettings _settings;
+    private readonly bool _isPreview;
+    private DispatcherTimer? _timer;
+    private bool _started;
+
+    public event Action? Changed;
+
+    public UsageStore Store { get; } = new();
+    public DateTimeOffset Now { get; set; } = DateTimeOffset.Now;
+    public ClaudeAuthentication ClaudeAuthentication { get; private set; } = ClaudeAuthentication.Unavailable;
+    public string? GeneralError { get; set; }
+    public bool Refreshing => _refreshing.Count > 0;
+    public bool IsRefreshing(Provider provider) => _refreshing.Contains(provider);
+
+    public UsageModel(bool preview = false)
+    {
+        _isPreview = preview;
+        _settings = preview ? new AppSettings() : AppSettings.Load(Store.Directory);
+        if (preview)
+        {
+            var now = DateTimeOffset.Now;
+            _snapshots[Provider.Codex] = new UsageSnapshot(Provider.Codex, now)
+            { FiveHour = new(24, now.AddSeconds(8640)), Weekly = new(62, now.AddSeconds(286_200)) };
+            _snapshots[Provider.Claude] = new UsageSnapshot(Provider.Claude, now)
+            { FiveHour = new(75, now.AddSeconds(3780)), Weekly = new(90, now.AddSeconds(142_200)) };
+            var group = new UsageQuotaGroup("Gemini Models") { FiveHour = new(16, now.AddSeconds(7200)), Weekly = new(34, now.AddSeconds(400_000)) };
+            _snapshots[Provider.Antigravity] = new UsageSnapshot(Provider.Antigravity, now)
+            { FiveHour = group.FiveHour, Weekly = group.Weekly, Groups = [group] };
+            ClaudeAuthentication = ClaudeAuthentication.LoggedIn;
+        }
+        else
+        {
+            foreach (var provider in ProviderInfo.All) _snapshots[provider] = Store.Read(provider);
+        }
+    }
+
+    // ---- Preferences ----------------------------------------------------------------------
+
+    public bool ShowsRemaining
+    {
+        get => _settings.ShowsRemaining;
+        set { if (_settings.ShowsRemaining == value) return; _settings.ShowsRemaining = value; Save(); Notify(); }
+    }
+
+    public string AntigravityGroup
+    {
+        get => _settings.AntigravityGroup;
+        set { if (_settings.AntigravityGroup == value) return; _settings.AntigravityGroup = value; Save(); Notify(); }
+    }
+
+    public WarningThresholds WarningThresholds => _settings.WarningThresholds;
+    public bool WarningSettingsExpanded { get; set; }
+
+    public void SetYellowThreshold(int percent) => SetWarningThresholds(WarningThresholds.SettingYellow(percent));
+    public void SetRedThreshold(int percent) => SetWarningThresholds(WarningThresholds.SettingRed(percent));
+
+    private void SetWarningThresholds(WarningThresholds thresholds)
+    {
+        if (thresholds == WarningThresholds) return;
+        _settings.WarningThresholds = thresholds;
+        Save();
+        Notify();
+    }
+
+    public PollingConfiguration Configuration(Provider provider) => _settings.Configuration(provider);
+
+    public void SetConfiguration(Provider provider, PollingConfiguration configuration)
+    {
+        var wasAutomatic = Configuration(provider).CanAutomaticallyRefresh;
+        _settings.Set(provider, configuration);
+        Save();
+        Notify();
+        if (!_started) return;
+        if (!wasAutomatic && Configuration(provider).CanAutomaticallyRefresh) Refresh(provider);
+        else RefreshDueProviders();
+    }
+
+    public IReadOnlyList<Provider> VisibleProviders => ProviderInfo.All.Where(p => Configuration(p).IsVisible).ToList();
+
+    private void Save() { if (!_isPreview) _settings.Save(Store.Directory); }
+
+    // ---- Polling --------------------------------------------------------------------------
+
+    public void Start()
+    {
+        if (_started) return;
+        _started = true;
+        RefreshDueProviders();
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+        _timer.Tick += (_, _) => { Now = DateTimeOffset.Now; RefreshDueProviders(); Notify(); };
+        _timer.Start();
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+    }
+
+    public void Stop()
+    {
+        _timer?.Stop();
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+    }
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode != PowerModes.Resume) return;
+        System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+        {
+            foreach (var provider in ProviderInfo.All.Where(p => Configuration(p).CanAutomaticallyRefresh))
+                Refresh(provider);
+        });
+    }
+
+    /// <summary>The refresh button updates only visible services.</summary>
+    public void Refresh()
+    {
+        foreach (var provider in VisibleProviders) Refresh(provider);
+    }
+
+    public async void Refresh(Provider provider)
+    {
+        if (_isPreview || !_refreshing.Add(provider)) return;
+        Now = DateTimeOffset.Now;
+        _schedule.DidStart(provider, Now);
+        Notify();
+        var (result, error, authentication) = await Task.Run(() => Fetch(provider));
+        if (authentication is { } auth)
+        {
+            ClaudeAuthentication = auth;
+            if (auth == ClaudeAuthentication.LoggedOut) _snapshots[Provider.Claude] = null;
+        }
+        if (result is not null)
+        {
+            _snapshots[provider] = result;
+            _errors[provider] = null;
+            if (provider == Provider.Antigravity && !(result.Groups ?? []).Any(g => g.Name == AntigravityGroup))
+                _settings.AntigravityGroup = result.Groups?.FirstOrDefault()?.Name ?? AntigravityGroup;
+            try { Store.Write(result); } catch { }
+        }
+        else _errors[provider] = error;
+        _refreshing.Remove(provider);
+        Now = DateTimeOffset.Now;
+        Notify();
+    }
+
+    private static (UsageSnapshot?, string?, ClaudeAuthentication?) Fetch(Provider provider)
+    {
+        ClaudeAuthentication? authentication = provider == Provider.Claude ? ClaudeCli.Authentication() : null;
+        try
+        {
+            var snapshot = provider switch
+            {
+                Provider.Codex => new CodexClient().Fetch(),
+                Provider.Claude => ClaudeCli.FetchUsage(),
+                _ => AntigravityCli.FetchUsage(),
+            };
+            return (snapshot, null, authentication);
+        }
+        catch (UsageException e) { return (null, e.Message, authentication); }
+        catch (Exception e) { return (null, "使用量を取得できませんでした: " + e.Message, authentication); }
+    }
+
+    private void RefreshDueProviders()
+    {
+        var date = DateTimeOffset.Now;
+        foreach (var provider in ProviderInfo.All)
+            if (_schedule.IsDue(provider, Configuration(provider), _refreshing, date)) Refresh(provider);
+    }
+
+    // ---- Derived state --------------------------------------------------------------------
+
+    public UsageSnapshot? Snapshot(Provider provider)
+    {
+        var snapshot = _snapshots.GetValueOrDefault(provider);
+        return provider == Provider.Antigravity ? snapshot?.SelectingGroup(AntigravityGroup) : snapshot;
+    }
+
+    public IReadOnlyList<UsageQuotaGroup> AntigravityGroups => _snapshots.GetValueOrDefault(Provider.Antigravity)?.Groups ?? [];
+
+    public string? Error(Provider provider) => _errors.GetValueOrDefault(provider);
+
+    public bool IsStale(Provider provider)
+    {
+        if (Snapshot(provider) is not { } snapshot) return false;
+        return Now - snapshot.UpdatedAt > Configuration(provider).Interval + TimeSpan.FromSeconds(60);
+    }
+
+    public void ReloadClaudeFromStore()
+    {
+        if (!_isPreview) _snapshots[Provider.Claude] = Store.Read(Provider.Claude) ?? _snapshots.GetValueOrDefault(Provider.Claude);
+    }
+
+    public string StatusTitle
+    {
+        get
+        {
+            var visible = VisibleProviders;
+            if (visible.Count == 0) return "QuotaBar：全サービスを非表示中。クリックして表示設定を変更できます。";
+            return string.Join("\n", visible.Select(provider =>
+            {
+                var snapshot = Snapshot(provider);
+                var marker = IsStale(provider) || Error(provider) is not null ? "*" : "";
+                var mode = ShowsRemaining ? "残り" : "使用";
+                var configuration = Configuration(provider);
+                var polling = configuration.CanAutomaticallyRefresh ? $"{configuration.IntervalMinutes}分ごと" : "自動更新OFF";
+                return $"{provider.Title()}{marker} {mode} 5h {UsageFormatting.Percentage(snapshot?.FiveHour, ShowsRemaining, Now)}" +
+                       $" / 週間 {UsageFormatting.Percentage(snapshot?.Weekly, ShowsRemaining, Now)}（{polling}）";
+            }));
+        }
+    }
+
+    public void Notify() => Changed?.Invoke();
+}
