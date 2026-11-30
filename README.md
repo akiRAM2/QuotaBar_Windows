@@ -41,7 +41,6 @@ macOS版 [akiRAM2/QuotaBar](https://github.com/akiRAM2/QuotaBar) のWindows移�
 ### macOS版との違い
 
 - マウスを乗せたときの表示：macOS版は各サービスの使用率と色の凡例を表示します。Windows版はリセット日時だけを表示します。
-- 使い切ったときにバー全体と数字を赤にする表示と、警告色の赤（`#D84315`、色覚に配慮して暗めのオレンジ寄り）はWindows版のみです。
 
 ## スクリーンショット
 
