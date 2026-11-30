@@ -10,6 +10,7 @@ macOS版 [akiRAM2/QuotaBar](https://github.com/akiRAM2/QuotaBar) のWindows移�
 - タスクバーで非表示のサービスは自動更新も停止し、詳細画面ではアイコン・名前・表示トグルだけに折りたたみます。全サービスを非表示にした場合も「QB」から設定を開けます。
 - 上部の更新ボタンは表示中のサービスをまとめて更新します。起動時・スリープ復帰時も、表示OFFのサービスには自動でアクセスしません。
 - AntigravityはGemini枠、Claude/GPT枠など、公式CLIが返すモデル枠を選択できます。
+- タスクバーの表示にマウスを乗せると、表示中のサービスの5時間・週間の使用枠がいつリセットされるかだけを表示します（並び順は表示順と同じ）。
 - 左クリックで残り時間、リセット日時、最終取得時刻を表示します。右クリックで「詳細画面を開く／アプリを終了」。小さい画面ではスクロールし、画面端では位置を補正します。
 - オプションメニュー（…）からログイン時の自動起動を設定できます。
 
@@ -22,6 +23,10 @@ macOS版 [akiRAM2/QuotaBar](https://github.com/akiRAM2/QuotaBar) のWindows移�
 ![タスクバーの表示例（ダーク）](docs/screenshots/taskbar-dark.png)
 
 ![タスクバーの表示例（ライト）](docs/screenshots/taskbar-light.png)
+
+マウスを乗せると、各サービスのリセット日時を表示します。
+
+<img src="docs/screenshots/taskbar-tooltip.png" alt="タスクバーにマウスを乗せたときのリセット日時の表示" width="385">
 
 <img src="docs/screenshots/details.png" alt="詳細画面" width="390">
 
@@ -88,7 +93,7 @@ powershell -ExecutionPolicy Bypass -File scripts\test.ps1
 
 診断は各サービスの使用枠を表示します。CLI未インストール・未ログイン・取得失敗の場合はエラーが表示されます。
 
-プレビュー用に `--render-status-preview <png> [--light] [--usage-view] [--hide-all]`、`--render-preview <png> [--polling-preview] [--expanded-settings]`、起動直後に詳細画面を開く `--show` があります。
+プレビュー用に `--render-status-preview <png> [--light] [--usage-view] [--hide-all] [--with-tooltip] [--exhausted-preview]`、`--render-preview <png> [--polling-preview] [--expanded-settings]`、起動直後に詳細画面を開く `--show` があります。
 
 ## ライセンス
 

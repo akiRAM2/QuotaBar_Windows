@@ -135,16 +135,39 @@ public sealed class App : Application
         var dark = !args.Contains("--light");
         var model = PreviewModel(args);
         var size = BandArtwork.Size(model);
+
+        // --with-tooltip: also draw the hover tooltip (reset times) above the band, like Windows 11 shows it.
+        FormattedText? tip = null;
+        var tipBox = Size.Empty;
+        if (args.Contains("--with-tooltip"))
+        {
+            tip = new FormattedText(model.ResetTooltip, System.Globalization.CultureInfo.GetCultureInfo("ja-JP"),
+                FlowDirection.LeftToRight, new Typeface("Segoe UI Variable Text, Segoe UI, Yu Gothic UI"), 12,
+                new SolidColorBrush(dark ? Colors.White : Color.FromRgb(27, 27, 27)), 3);
+            tipBox = new Size(tip.Width + 18, tip.Height + 12);
+        }
+        var tipHeight = tip is null ? 0 : tipBox.Height + 6;
+        var width = Math.Max(size.Width, tipBox.IsEmpty ? 0 : tipBox.Width) + 16;
+        var height = tipHeight + size.Height + 12;
+
         var visual = new DrawingVisual();
         using (var dc = visual.RenderOpen())
         {
             dc.PushTransform(new ScaleTransform(3, 3));
-            dc.DrawRectangle(new SolidColorBrush(dark ? Color.FromRgb(28, 28, 28) : Color.FromRgb(238, 238, 238)), null,
-                new Rect(-8, -6, size.Width + 16, size.Height + 12));
-            dc.PushTransform(new TranslateTransform(8, 6));
+            var background = new SolidColorBrush(dark ? Color.FromRgb(28, 28, 28) : Color.FromRgb(238, 238, 238));
+            dc.DrawRectangle(background, null, new Rect(0, 0, width, height));
+            if (tip is not null)
+            {
+                var box = new Rect(8, 6, tipBox.Width, tipBox.Height);
+                var fill = new SolidColorBrush(dark ? Color.FromRgb(43, 43, 43) : Color.FromRgb(249, 249, 249));
+                var border = new Pen(new SolidColorBrush(dark ? Color.FromArgb(60, 255, 255, 255) : Color.FromArgb(40, 0, 0, 0)), 1);
+                dc.DrawRoundedRectangle(fill, border, box, 6, 6);
+                dc.DrawText(tip, new Point(box.X + 9, box.Y + 6));
+            }
+            dc.PushTransform(new TranslateTransform(8, 6 + tipHeight));
             BandArtwork.Draw(dc, model, !dark, 3);
         }
-        var bitmap = new RenderTargetBitmap((int)Math.Ceiling((size.Width + 16) * 3), (int)Math.Ceiling((size.Height + 12) * 3), 96, 96, PixelFormats.Pbgra32);
+        var bitmap = new RenderTargetBitmap((int)Math.Ceiling(width * 3), (int)Math.Ceiling(height * 3), 96, 96, PixelFormats.Pbgra32);
         bitmap.Render(visual);
         SavePng(bitmap, path);
         return 0;
