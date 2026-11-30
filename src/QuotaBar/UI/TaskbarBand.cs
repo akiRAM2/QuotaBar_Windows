@@ -103,6 +103,13 @@ public sealed class TaskbarBand : Window
     private readonly BandView _view;
     private readonly DispatcherTimer _tracker;
     private readonly ToolTip _tip = new();
+    private readonly DispatcherTimer _hoverDelay;
+
+    private void HideTip()
+    {
+        _hoverDelay.Stop();
+        _tip.IsOpen = false;
+    }
     private IntPtr _hwnd;
     private Native.RECT _lastRect;
     private bool _hiddenForFullscreen;
@@ -132,13 +139,22 @@ public sealed class TaskbarBand : Window
         Left = -10000; Top = -10000;
         AutomationProperties_SetName("QuotaBar 使用枠");
 
-        _tip.Placement = System.Windows.Controls.Primitives.PlacementMode.Mouse;
-        _view.ToolTip = _tip;
-        ToolTipService.SetInitialShowDelay(_view, 400);
-        ToolTipService.SetShowDuration(_view, 20000);
+        // The band never takes focus, so WPF's automatic tooltips may not appear. Open it on hover ourselves.
+        _tip.PlacementTarget = _view;
+        _hoverDelay = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+        _hoverDelay.Tick += (_, _) =>
+        {
+            _hoverDelay.Stop();
+            if (!_view.IsMouseOver) return;
+            _tip.Placement = TaskbarAtTop ? System.Windows.Controls.Primitives.PlacementMode.Bottom
+                                          : System.Windows.Controls.Primitives.PlacementMode.Top;
+            _tip.IsOpen = true;
+        };
+        _view.MouseEnter += (_, _) => _hoverDelay.Start();
+        _view.MouseLeave += (_, _) => HideTip();
 
-        _view.MouseLeftButtonUp += (_, e) => { e.Handled = true; LeftClicked?.Invoke(); };
-        _view.MouseRightButtonUp += (_, e) => { e.Handled = true; ShowMenu(); };
+        _view.MouseLeftButtonUp += (_, e) => { e.Handled = true; HideTip(); LeftClicked?.Invoke(); };
+        _view.MouseRightButtonUp += (_, e) => { e.Handled = true; HideTip(); ShowMenu(); };
 
         _tracker = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
         _tracker.Tick += (_, _) => Reposition();
@@ -162,8 +178,7 @@ public sealed class TaskbarBand : Window
     public void Refresh()
     {
         _view.LightTaskbar = Native.TaskbarUsesLightTheme;
-        var t = _model.WarningThresholds;
-        _tip.Content = _model.StatusTitle + $"\n残量：緑 >{t.Yellow}% / 黄 ≤{t.Yellow}% / 赤 ≤{t.Red}%\n自動更新はサービス別に設定。* は古い値・取得エラー。クリックで詳細。";
+        _tip.Content = _model.ResetTooltip;
         _view.InvalidateVisual();
         Reposition();
     }

@@ -236,6 +236,27 @@ public sealed class UsageModel
         if (!_isPreview) _snapshots[Provider.Claude] = Store.Read(Provider.Claude) ?? _snapshots.GetValueOrDefault(Provider.Claude);
     }
 
+    /// <summary>Taskbar tooltip: only when the 5-hour and weekly windows of visible services reset.</summary>
+    public string ResetTooltip
+    {
+        get
+        {
+            var visible = VisibleProviders;
+            if (visible.Count == 0) return "QuotaBar：全サービスを非表示中。クリックして表示設定を変更できます。";
+            return string.Join("\n\n", visible.Select(provider =>
+            {
+                var snapshot = Snapshot(provider);
+                var groups = AntigravityGroups;
+                var title = provider == Provider.Antigravity && groups.Count > 0
+                    ? $"{provider.Title()}（{(groups.Any(g => g.Name == AntigravityGroup) ? AntigravityGroup : groups[0].Name)}）"
+                    : provider.Title();
+                return $"{title}\n" +
+                       $"  5時間リセット  {UsageFormatting.ResetTime(snapshot?.FiveHour, Now)}\n" +
+                       $"  週間リセット  {UsageFormatting.ResetTime(snapshot?.Weekly, Now)}";
+            }));
+        }
+    }
+
     public string StatusTitle
     {
         get
