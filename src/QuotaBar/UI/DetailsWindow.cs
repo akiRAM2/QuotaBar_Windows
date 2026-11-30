@@ -5,6 +5,7 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Shapes;
 using QuotaBar.Clients;
@@ -29,13 +30,23 @@ public sealed class DetailsWindow : Window
 {
     private const double PanelWidth = 390;
     private const double ShadowMargin = 12;
+    private const double CardGap = 17;
     private readonly UsageModel _model;
     private readonly List<Action> _updaters = [];
+    private readonly Dictionary<Provider, Border> _cardByProvider = [];
     private Palette _palette = new(true);
     private ScrollViewer _scroll = new();
     private StackPanel _root = new();
+    private StackPanel _cardsPanel = new();
     private bool _updating;
     private TaskbarBand? _band;
+    private Border? _dragCard;
+    private Border? _dragHandle;
+    private Provider _dragProvider;
+    private bool _dragActive;
+    private Point _dragDownPoint;
+    private double _dragGrabOffset;
+    private List<Provider>? _dragOriginalOrder;
     public DateTime LastHidden { get; private set; }
 
     public DetailsWindow(UsageModel model)
@@ -51,7 +62,12 @@ public sealed class DetailsWindow : Window
         SizeToContent = SizeToContent.Manual;
         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI, Yu Gothic UI");
         Deactivated += (_, _) => { if (IsVisible) HidePanel(); };
-        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) HidePanel(); };
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            if (_dragCard is not null) { FinishDrag(commit: false); e.Handled = true; return; }
+            HidePanel();
+        };
         SourceInitialized += (_, _) =>
             Native.AddExStyle(new WindowInteropHelper(this).Handle, Native.WS_EX_TOOLWINDOW, Native.WS_EX_APPWINDOW);
         model.Changed += () =>
@@ -140,19 +156,29 @@ public sealed class DetailsWindow : Window
     {
         _palette = new Palette(Native.AppsUseLightTheme);
         _updaters.Clear();
+        _cardByProvider.Clear();
+        _dragCard = null;
+        _dragHandle = null;
+        _dragActive = false;
+        _dragOriginalOrder = null;
         var p = _palette;
         Foreground = p.B(p.Primary);
 
         _root = new StackPanel { Margin = new Thickness(19) };
         _root.Children.Add(Header());
-        _root.Children.Add(Gap(17));
+        _root.Children.Add(Gap(CardGap));
         _root.Children.Add(ModePicker());
-        foreach (var provider in ProviderInfo.All)
+        _root.Children.Add(Gap(CardGap));
+        _cardsPanel = new StackPanel();
+        foreach (var provider in _model.ProviderOrder)
         {
-            _root.Children.Add(Gap(17));
-            _root.Children.Add(ProviderCard(provider));
+            var card = ProviderCard(provider);
+            _cardByProvider[provider] = card;
+            _cardsPanel.Children.Add(card);
         }
-        _root.Children.Add(Gap(17));
+        ApplyCardMargins();
+        _root.Children.Add(_cardsPanel);
+        _root.Children.Add(Gap(CardGap));
         var general = Small("", 11, p.Orange, wrap: true);
         _updaters.Add(() =>
         {
@@ -189,7 +215,11 @@ public sealed class DetailsWindow : Window
     private void Update()
     {
         _updating = true;
-        try { foreach (var update in _updaters) update(); }
+        try
+        {
+            if (!_dragActive) SyncCardOrder();
+            foreach (var update in _updaters) update();
+        }
         finally { _updating = false; }
     }
 
@@ -316,7 +346,7 @@ public sealed class DetailsWindow : Window
         return outer;
     }
 
-    private FrameworkElement ProviderCard(Provider provider)
+    private Border ProviderCard(Provider provider)
     {
         var p = _palette;
         var stack = new StackPanel();
@@ -324,11 +354,13 @@ public sealed class DetailsWindow : Window
         {
             Padding = new Thickness(15), CornerRadius = new CornerRadius(14),
             Background = p.B(p.Card, 0.85), BorderBrush = p.B(p.Border), BorderThickness = new Thickness(1),
+            RenderTransform = new TranslateTransform(),
+            Tag = provider,
             Child = stack,
         };
 
-        // Heading: icon & name -> toggle -> interval -> last update
-        var head = new DockPanel { LastChildFill = true };
+        // Heading: grip -> icon & name -> toggle -> interval -> last update
+        var head = new DockPanel { LastChildFill = true, Background = Brushes.Transparent };
         var updated = Small("未取得", 10, p.Secondary);
         updated.VerticalAlignment = VerticalAlignment.Center;
         updated.Margin = new Thickness(8, 0, 0, 0);
@@ -354,12 +386,39 @@ public sealed class DetailsWindow : Window
             _model.SetConfiguration(provider, _model.Configuration(provider) with { IsEnabled = toggle.IsChecked == true });
         DockPanel.SetDock(toggle, Dock.Right);
 
-        var name = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var handle = DragHandle();
+        var name = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Background = Brushes.Transparent,
+            Cursor = Cursors.Hand,
+            ToolTip = "ドラッグで表示順を変更（タスクバーにも連動）",
+        };
+        name.Children.Add(handle);
         name.Children.Add(new Image { Source = QuotaBar.Artwork.ServiceArtwork.Icon(provider), Width = 30, Height = 30 });
         var title = Small(provider.Title(), 14, p.Primary, weight: FontWeights.SemiBold);
-        title.Margin = new Thickness(8, 0, 0, 0);
+        title.Margin = new Thickness(7, 0, 0, 0);
         title.VerticalAlignment = VerticalAlignment.Center;
         name.Children.Add(title);
+
+        card.MouseEnter += (_, _) => handle.Opacity = 0.85;
+        card.MouseLeave += (_, _) => { if (!ReferenceEquals(_dragCard, card)) handle.Opacity = 0.4; };
+        head.MouseLeftButtonDown += (_, e) => OnCardHeaderMouseDown(provider, card, handle, head, e);
+        head.MouseMove += (_, e) => OnCardHeaderMouseMove(e);
+        head.MouseLeftButtonUp += (_, e) =>
+        {
+            if (!ReferenceEquals(_dragCard, card)) return;
+            e.Handled = true;
+            FinishDrag(commit: true);
+        };
+        head.LostMouseCapture += (_, _) => { if (ReferenceEquals(_dragCard, card)) FinishDrag(commit: true); };
+        head.MouseRightButtonUp += (_, e) =>
+        {
+            if (IsInteractiveControl(e.OriginalSource as DependencyObject)) return;
+            e.Handled = true;
+            ShowCardOrderMenu(provider);
+        };
 
         head.Children.Add(updated);
         head.Children.Add(interval);
@@ -462,6 +521,299 @@ public sealed class DetailsWindow : Window
             });
         }
         return card;
+    }
+
+    // ---- Card reordering ------------------------------------------------------------------
+
+    private Border DragHandle()
+    {
+        var p = _palette;
+        var grid = new UniformGrid
+        {
+            Columns = 2,
+            Rows = 3,
+            Width = 7,
+            Height = 11,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        var dotBrush = p.B(p.Secondary);
+        for (var i = 0; i < 6; i++)
+        {
+            grid.Children.Add(new Ellipse
+            {
+                Width = 2.2,
+                Height = 2.2,
+                Fill = dotBrush,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+        }
+        return new Border
+        {
+            Width = 12,
+            Height = 28,
+            Margin = new Thickness(-4, 0, 4, 0),
+            Background = Brushes.Transparent,
+            VerticalAlignment = VerticalAlignment.Center,
+            Opacity = 0.4,
+            Child = grid,
+        };
+    }
+
+    private void ApplyCardMargins()
+    {
+        for (var i = 0; i < _cardsPanel.Children.Count; i++)
+            ((FrameworkElement)_cardsPanel.Children[i]).Margin = new Thickness(0, i == 0 ? 0 : CardGap, 0, 0);
+    }
+
+    private void SyncCardOrder()
+    {
+        var desired = _model.ProviderOrder;
+        if (_cardsPanel.Children.Count != desired.Count) return;
+        var matches = true;
+        for (var i = 0; i < desired.Count; i++)
+        {
+            if (!_cardByProvider.TryGetValue(desired[i], out var expected) || !ReferenceEquals(_cardsPanel.Children[i], expected))
+            {
+                matches = false;
+                break;
+            }
+        }
+        if (matches) return;
+        _cardsPanel.Children.Clear();
+        foreach (var provider in desired)
+        {
+            if (_cardByProvider.TryGetValue(provider, out var card))
+                _cardsPanel.Children.Add(card);
+        }
+        ApplyCardMargins();
+    }
+
+    private static bool IsInteractiveControl(DependencyObject? source)
+    {
+        for (var current = source; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (current is ButtonBase or ComboBox or ComboBoxItem or TextBoxBase)
+                return true;
+        }
+        return false;
+    }
+
+    private double CardLayoutTop(Border target)
+    {
+        double y = 0;
+        for (var i = 0; i < _cardsPanel.Children.Count; i++)
+        {
+            var child = (FrameworkElement)_cardsPanel.Children[i];
+            if (i > 0) y += CardGap;
+            if (ReferenceEquals(child, target)) return y;
+            y += child.ActualHeight;
+        }
+        return y;
+    }
+
+    private double TotalCardsHeight()
+    {
+        double h = 0;
+        for (var i = 0; i < _cardsPanel.Children.Count; i++)
+        {
+            if (i > 0) h += CardGap;
+            h += ((FrameworkElement)_cardsPanel.Children[i]).ActualHeight;
+        }
+        return h;
+    }
+
+    private void OnCardHeaderMouseDown(Provider provider, Border card, Border handle, UIElement captureTarget, MouseButtonEventArgs e)
+    {
+        if (IsInteractiveControl(e.OriginalSource as DependencyObject) || _cardsPanel.Children.Count < 2) return;
+        if (card.RenderTransform is TranslateTransform transform)
+        {
+            transform.BeginAnimation(TranslateTransform.YProperty, null);
+            transform.Y = 0;
+        }
+        _dragCard = card;
+        _dragHandle = handle;
+        _dragProvider = provider;
+        _dragActive = false;
+        _dragDownPoint = e.GetPosition(_cardsPanel);
+        _dragGrabOffset = _dragDownPoint.Y - CardLayoutTop(card);
+        _dragOriginalOrder = _model.ProviderOrder.ToList();
+        captureTarget.CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void OnCardHeaderMouseMove(MouseEventArgs e)
+    {
+        if (_dragCard is null || e.LeftButton != MouseButtonState.Pressed) return;
+        var pos = e.GetPosition(_cardsPanel);
+        if (!_dragActive)
+        {
+            if (Math.Abs(pos.Y - _dragDownPoint.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            _dragActive = true;
+            Panel.SetZIndex(_dragCard, 100);
+            _dragCard.Opacity = 0.94;
+            _dragCard.BorderBrush = _palette.B(_palette.Accent, 0.75);
+            _dragCard.Effect = new DropShadowEffect
+            {
+                BlurRadius = 16, ShadowDepth = 4, Opacity = _palette.Light ? 0.18 : 0.45, Direction = 270,
+            };
+            Mouse.OverrideCursor = Cursors.SizeNS;
+        }
+
+        // Swap live whenever the pointer crosses a neighboring card's midpoint.
+        while (true)
+        {
+            var index = _cardsPanel.Children.IndexOf(_dragCard);
+            if (index > 0)
+            {
+                var prev = (Border)_cardsPanel.Children[index - 1];
+                if (pos.Y < CardLayoutTop(prev) + prev.ActualHeight / 2)
+                {
+                    SwapCardInPanel(_dragCard, index, index - 1);
+                    continue;
+                }
+            }
+            if (index >= 0 && index < _cardsPanel.Children.Count - 1)
+            {
+                var next = (Border)_cardsPanel.Children[index + 1];
+                if (pos.Y > CardLayoutTop(next) + next.ActualHeight / 2)
+                {
+                    SwapCardInPanel(_dragCard, index, index + 1);
+                    continue;
+                }
+            }
+            break;
+        }
+
+        var layoutTop = CardLayoutTop(_dragCard);
+        var maxTop = Math.Max(0, TotalCardsHeight() - _dragCard.ActualHeight) + 8;
+        var visualTop = Math.Clamp(pos.Y - _dragGrabOffset, -8, maxTop);
+        ((TranslateTransform)_dragCard.RenderTransform).Y = visualTop - layoutTop;
+    }
+
+    private static void AnimateCardToRest(Border card, double startY, int milliseconds, Action? onCompleted = null)
+    {
+        if (card.RenderTransform is not TranslateTransform transform) { onCompleted?.Invoke(); return; }
+        transform.BeginAnimation(TranslateTransform.YProperty, null);
+        transform.Y = 0;
+        var slide = new DoubleAnimation(startY, 0, TimeSpan.FromMilliseconds(milliseconds))
+        {
+            FillBehavior = FillBehavior.Stop,
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        if (onCompleted is not null) slide.Completed += (_, _) => onCompleted();
+        transform.BeginAnimation(TranslateTransform.YProperty, slide);
+    }
+
+    private void SwapCardInPanel(Border dragged, int oldIndex, int newIndex)
+    {
+        var oldTops = new Dictionary<Border, double>(_cardsPanel.Children.Count);
+        foreach (Border child in _cardsPanel.Children)
+            oldTops[child] = CardLayoutTop(child);
+
+        _cardsPanel.Children.RemoveAt(oldIndex);
+        _cardsPanel.Children.Insert(newIndex, dragged);
+        ApplyCardMargins();
+
+        foreach (Border child in _cardsPanel.Children)
+        {
+            if (ReferenceEquals(child, dragged)) continue;
+            var newTop = CardLayoutTop(child);
+            var delta = oldTops[child] - newTop;
+            if (Math.Abs(delta) < 0.5 || child.RenderTransform is not TranslateTransform transform) continue;
+            AnimateCardToRest(child, transform.Y + delta, 140);
+        }
+
+        _model.MoveProvider(_dragProvider, newIndex);
+    }
+
+    private void FinishDrag(bool commit)
+    {
+        var card = _dragCard;
+        var handle = _dragHandle;
+        var wasActive = _dragActive;
+        var original = _dragOriginalOrder;
+        _dragCard = null;
+        _dragHandle = null;
+        _dragActive = false;
+        _dragOriginalOrder = null;
+        Mouse.OverrideCursor = null;
+        if (Mouse.Captured is not null) Mouse.Capture(null);
+        if (card is null) return;
+
+        if (!commit && wasActive && original is not null)
+        {
+            _model.SetProviderOrder(original);
+            SyncCardOrder();
+        }
+
+        card.BorderBrush = _palette.B(_palette.Border);
+        card.Effect = null;
+        card.Opacity = 1;
+        if (handle is not null) handle.Opacity = card.IsMouseOver ? 0.85 : 0.4;
+
+        if (card.RenderTransform is TranslateTransform transform)
+        {
+            var currentY = transform.Y;
+            if (wasActive && commit && Math.Abs(currentY) > 0.5)
+            {
+                AnimateCardToRest(card, currentY, 130, () =>
+                {
+                    if (!ReferenceEquals(_dragCard, card)) Panel.SetZIndex(card, 0);
+                });
+                return;
+            }
+            transform.BeginAnimation(TranslateTransform.YProperty, null);
+            transform.Y = 0;
+        }
+        Panel.SetZIndex(card, 0);
+    }
+
+    private void ShowCardOrderMenu(Provider provider)
+    {
+        var order = _model.ProviderOrder;
+        var index = -1;
+        for (var i = 0; i < order.Count; i++)
+            if (order[i] == provider) { index = i; break; }
+        if (index < 0) return;
+
+        var menu = new ContextMenu { Placement = PlacementMode.MousePoint };
+        var up = new MenuItem { Header = "上へ移動（タスクバーでは左へ）", IsEnabled = index > 0 };
+        up.Click += (_, _) => MoveCardWithAnimation(provider, index - 1);
+        var down = new MenuItem { Header = "下へ移動（タスクバーでは右へ）", IsEnabled = index < order.Count - 1 };
+        down.Click += (_, _) => MoveCardWithAnimation(provider, index + 1);
+        menu.Items.Add(up);
+        menu.Items.Add(down);
+        menu.IsOpen = true;
+    }
+
+    private void MoveCardWithAnimation(Provider provider, int targetIndex)
+    {
+        if (!_cardByProvider.TryGetValue(provider, out var card))
+        {
+            _model.MoveProvider(provider, targetIndex);
+            return;
+        }
+        var oldIndex = _cardsPanel.Children.IndexOf(card);
+        if (oldIndex < 0 || oldIndex == targetIndex) return;
+
+        var oldTops = new Dictionary<Border, double>(_cardsPanel.Children.Count);
+        foreach (Border child in _cardsPanel.Children)
+            oldTops[child] = CardLayoutTop(child);
+
+        _cardsPanel.Children.RemoveAt(oldIndex);
+        _cardsPanel.Children.Insert(targetIndex, card);
+        ApplyCardMargins();
+
+        foreach (Border child in _cardsPanel.Children)
+        {
+            var delta = oldTops[child] - CardLayoutTop(child);
+            if (Math.Abs(delta) < 0.5 || child.RenderTransform is not TranslateTransform transform) continue;
+            AnimateCardToRest(child, transform.Y + delta, 160);
+        }
+
+        _model.MoveProvider(provider, targetIndex);
     }
 
     private FrameworkElement WindowRow(Provider provider, string title, Func<UsageSnapshot?, UsageWindow?> select)

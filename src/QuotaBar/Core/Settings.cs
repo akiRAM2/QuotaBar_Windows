@@ -62,12 +62,40 @@ public sealed class AppSettings
     public WarningThresholds WarningThresholds { get; set; } = new();
     public string AntigravityGroup { get; set; } = "Gemini Models";
     public Dictionary<string, PollingConfiguration> Services { get; set; } = [];
+    public List<string> ServiceOrder { get; set; } = [];
 
     public PollingConfiguration Configuration(Provider provider) =>
         (Services.TryGetValue(provider.Key(), out var c) ? c : new PollingConfiguration()).Validated;
 
     public void Set(Provider provider, PollingConfiguration configuration) =>
         Services[provider.Key()] = configuration.Validated;
+
+    public IReadOnlyList<Provider> OrderedProviders()
+    {
+        var result = new List<Provider>(ProviderInfo.All.Length);
+        if (ServiceOrder is not null)
+        {
+            foreach (var key in ServiceOrder)
+                if (ProviderInfo.TryParseKey(key, out var provider) && !result.Contains(provider))
+                    result.Add(provider);
+        }
+        foreach (var provider in ProviderInfo.All)
+            if (!result.Contains(provider))
+                result.Add(provider);
+        return result;
+    }
+
+    public void SetOrder(IEnumerable<Provider> order)
+    {
+        var normalized = new List<Provider>(ProviderInfo.All.Length);
+        foreach (var provider in order)
+            if (ProviderInfo.All.Contains(provider) && !normalized.Contains(provider))
+                normalized.Add(provider);
+        foreach (var provider in ProviderInfo.All)
+            if (!normalized.Contains(provider))
+                normalized.Add(provider);
+        ServiceOrder = normalized.Select(p => p.Key()).ToList();
+    }
 
     private static string FilePath(string directory) => Path.Combine(directory, "settings.json");
 

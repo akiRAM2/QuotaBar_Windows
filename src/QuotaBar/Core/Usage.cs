@@ -27,6 +27,20 @@ public static class ProviderInfo
     };
 
     public static string Key(this Provider provider) => provider.ToString().ToLowerInvariant();
+
+    public static bool TryParseKey(string? key, out Provider provider)
+    {
+        foreach (var candidate in All)
+        {
+            if (string.Equals(candidate.Key(), key, StringComparison.OrdinalIgnoreCase))
+            {
+                provider = candidate;
+                return true;
+            }
+        }
+        provider = default;
+        return false;
+    }
 }
 
 public sealed record UsageWindow(double UsedPercent, DateTimeOffset? ResetsAt)

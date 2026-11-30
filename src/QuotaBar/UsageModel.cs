@@ -89,7 +89,36 @@ public sealed class UsageModel
         else RefreshDueProviders();
     }
 
-    public IReadOnlyList<Provider> VisibleProviders => ProviderInfo.All.Where(p => Configuration(p).IsVisible).ToList();
+    public IReadOnlyList<Provider> ProviderOrder => _settings.OrderedProviders();
+
+    public void MoveProvider(Provider provider, int targetIndex)
+    {
+        var order = ProviderOrder.ToList();
+        var currentIndex = order.IndexOf(provider);
+        if (currentIndex < 0) return;
+        targetIndex = Math.Clamp(targetIndex, 0, order.Count - 1);
+        if (currentIndex == targetIndex) return;
+        order.RemoveAt(currentIndex);
+        order.Insert(targetIndex, provider);
+        SetProviderOrder(order);
+    }
+
+    public void SetProviderOrder(IEnumerable<Provider> order)
+    {
+        var next = new List<Provider>(ProviderInfo.All.Length);
+        foreach (var provider in order)
+            if (ProviderInfo.All.Contains(provider) && !next.Contains(provider))
+                next.Add(provider);
+        foreach (var provider in ProviderInfo.All)
+            if (!next.Contains(provider))
+                next.Add(provider);
+        if (next.SequenceEqual(ProviderOrder)) return;
+        _settings.SetOrder(next);
+        Save();
+        Notify();
+    }
+
+    public IReadOnlyList<Provider> VisibleProviders => ProviderOrder.Where(p => Configuration(p).IsVisible).ToList();
 
     private void Save() { if (!_isPreview) _settings.Save(Store.Directory); }
 

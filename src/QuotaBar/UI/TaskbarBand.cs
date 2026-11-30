@@ -56,7 +56,7 @@ public static class BandArtwork
                 var center = (barTop + 2) * u;
 
                 var titleText = Text(title, Mono, 8 * u, textBrush, pixelsPerDip);
-                dc.DrawText(titleText, new Point(offset + 19 * u, center - titleText.Height / 2));
+                dc.DrawText(titleText, new Point(offset + 25 * u - titleText.Width / 2, center - titleText.Height / 2));
 
                 var track = new Rect(offset + 32 * u, barTop * u, 18 * u, 4 * u);
                 dc.DrawRoundedRectangle(QuotaStyle.Brush(label, 0.16), null, track, 2 * u, 2 * u);
