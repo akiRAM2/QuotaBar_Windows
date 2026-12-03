@@ -146,6 +146,8 @@ public sealed class TaskbarBand : Window
         {
             _hoverDelay.Stop();
             if (!_view.IsMouseOver) return;
+            _model.Now = DateTimeOffset.Now;
+            _tip.Content = _model.ResetTooltip;
             _tip.Placement = TaskbarAtTop ? System.Windows.Controls.Primitives.PlacementMode.Bottom
                                           : System.Windows.Controls.Primitives.PlacementMode.Top;
             _tip.IsOpen = true;

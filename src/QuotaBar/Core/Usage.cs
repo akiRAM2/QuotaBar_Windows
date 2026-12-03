@@ -157,13 +157,18 @@ public static class UsageFormatting
     public static string Percentage(UsageWindow? window, bool remaining, DateTimeOffset now) =>
         window?.Percent(remaining, now) is { } value ? $"{value}%" : "—";
 
-    /// <summary>When a window resets, in local time, for the taskbar tooltip.</summary>
+    /// <summary>Time remaining until a window resets, for the taskbar tooltip.</summary>
     public static string ResetTime(UsageWindow? window, DateTimeOffset now)
     {
         if (window is null) return "未取得";
         if (window.ResetsAt is not { } reset) return "リセット時刻は未提供";
-        if (reset <= now) return "リセット済み・更新待ち";
-        return reset.ToLocalTime().ToString("M月d日 H:mm", System.Globalization.CultureInfo.InvariantCulture);
+        var seconds = (reset - now).TotalSeconds;
+        if (seconds <= 0) return "リセット済み・更新待ち";
+        var minutes = Math.Max(1, (int)Math.Ceiling(seconds / 60));
+        int days = minutes / 1440, hours = minutes % 1440 / 60, mins = minutes % 60;
+        if (days > 0) return $"あと{days}日{hours}時間{mins}分でリセット";
+        if (hours > 0) return $"あと{hours}時間{mins}分でリセット";
+        return $"あと{mins}分でリセット";
     }
 
     public static string Countdown(DateTimeOffset? date, DateTimeOffset now)
