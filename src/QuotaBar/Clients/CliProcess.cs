@@ -17,6 +17,7 @@ public sealed record CliCommand(string Path)
         {
             UseShellExecute = false,
             CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
             WorkingDirectory = workingDirectory,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
@@ -76,10 +77,14 @@ public static class CliProcess
     public static string WorkspaceDirectory => Path.Combine(UsageStore.DefaultDirectory, "PollingWorkspace");
 
     /// <summary>Only fixed built-in quota commands are passed here. Output stays in memory.</summary>
-    public static string Run(CliCommand command, IEnumerable<string> arguments, TimeSpan? timeout = null)
+    public static string Run(CliCommand command, IEnumerable<string> arguments, TimeSpan? timeout = null,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         Directory.CreateDirectory(WorkspaceDirectory);
-        using var process = new Process { StartInfo = command.StartInfo(arguments, WorkspaceDirectory) };
+        var startInfo = command.StartInfo(arguments, WorkspaceDirectory);
+        if (environment is not null)
+            foreach (var (key, value) in environment) startInfo.Environment[key] = value;
+        using var process = new Process { StartInfo = startInfo };
         var output = new StringBuilder();
         var gate = new object();
         process.OutputDataReceived += (_, e) =>

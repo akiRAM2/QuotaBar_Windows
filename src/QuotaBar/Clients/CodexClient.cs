@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json.Nodes;
+using Microsoft.Win32;
 using QuotaBar.Core;
 
 namespace QuotaBar.Clients;
@@ -15,6 +16,7 @@ public sealed class CodexClient
             CliLocator.UserPath(".local", "bin", "codex.exe"),
             Path.Combine(local, "Programs", "codex", "codex.exe"),
         };
+        preferred.AddRange(DesktopExecutables(local));
         // npm installs a node shim; prefer the bundled native binary to avoid an extra node process.
         var shim = CliLocator.Find("codex", []);
         if (shim is not null && shim.IsBatch)
@@ -27,14 +29,50 @@ public sealed class CodexClient
                 preferred.Add(Path.Combine(root, "codex", "vendor", arch.Item2, "codex", "codex.exe"));
             }
         }
-        return CliLocator.Find("codex", preferred);
+        var executable = CliLocator.Find("codex", preferred);
+        // A batch shim can launch PowerShell and other console children despite CreateNoWindow.
+        return executable is { IsBatch: false } ? executable : null;
+    }
+
+    private static IEnumerable<string> DesktopExecutables(string local)
+    {
+        var packaged = new List<(Version Version, string Path)>();
+        try
+        {
+            using var packages = Registry.CurrentUser.OpenSubKey(
+                @"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages");
+            foreach (var name in packages?.GetSubKeyNames() ?? [])
+            {
+                if (!name.StartsWith("OpenAI.Codex_", StringComparison.OrdinalIgnoreCase)) continue;
+                using var package = packages!.OpenSubKey(name);
+                if (package?.GetValue("PackageRootFolder") is not string root) continue;
+                var executable = Path.Combine(root, "app", "resources", "codex.exe");
+                if (!File.Exists(executable)) continue;
+                var version = Version.TryParse(name.Split('_')[1], out var parsed) ? parsed : new Version();
+                packaged.Add((version, executable));
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+
+        var candidates = packaged.OrderByDescending(p => p.Version).Select(p => p.Path).ToList();
+        // Older desktop releases keep their native CLI in a per-user versioned directory.
+        var desktopBin = Path.Combine(local, "OpenAI", "Codex", "bin");
+        try
+        {
+            if (Directory.Exists(desktopBin))
+                candidates.AddRange(new DirectoryInfo(desktopBin).EnumerateDirectories()
+                    .OrderByDescending(d => d.LastWriteTimeUtc)
+                    .Select(d => Path.Combine(d.FullName, "codex.exe")));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return candidates;
     }
 
     /// <summary>Only initialize and read quota; never create a thread or start inference.</summary>
     public UsageSnapshot Fetch(TimeSpan? timeout = null, CliCommand? executable = null)
     {
         var command = executable ?? Executable()
-            ?? throw new UsageException("Codex CLIが見つかりません。Codex CLIをインストールしてログインしてください。");
+            ?? throw new UsageException("Codexの実行ファイル（codex.exe）が見つかりません。CodexアプリまたはCLIをインストールしてログインしてください。");
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         using var process = new Process { StartInfo = command.StartInfo(["app-server", "--stdio"], home) };
         process.ErrorDataReceived += (_, _) => { };

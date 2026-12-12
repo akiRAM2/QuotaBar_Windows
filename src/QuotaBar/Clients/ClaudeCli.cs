@@ -17,7 +17,12 @@ public static class ClaudeCli
     public static UsageSnapshot FetchUsage()
     {
         var command = Executable() ?? throw new UsageException("Claude CLIが見つかりません。");
-        var output = CliProcess.Run(command, ["--safe-mode", "--tools", "", "--print", "/usage"]);
+        var output = CliProcess.Run(command, ["--safe-mode", "--tools", "", "--print", "/usage"],
+            environment: new Dictionary<string, string>
+            {
+                ["DISABLE_AUTOUPDATER"] = "1",
+                ["FORCE_AUTOUPDATE_PLUGINS"] = "0",
+            });
         return ClaudeUsageParser.Parse(output);
     }
 

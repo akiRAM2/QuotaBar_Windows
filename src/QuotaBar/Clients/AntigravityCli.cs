@@ -21,12 +21,16 @@ public static class AntigravityCli
     {
         var command = Executable()
             ?? throw new UsageException("Antigravity CLIが見つかりません。公式CLI（agy）をインストールしてください。");
-        var output = CliProcess.Run(command,
-            ["--print", "/usage", "--print-timeout", "20s", "--settings", "{\"toolPermission\":\"strict\"}"]);
+        // Quota reads must not launch the CLI's background updater or its version-check console.
+        var output = CliProcess.Run(command, ["usage"], environment: new Dictionary<string, string>
+        {
+            // This CLI checks the literal string "true"; "1" does not disable its updater.
+            ["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true",
+        });
         return Parse(output);
     }
 
-    /// <summary>The official non-interactive /usage command returns four tab-separated columns.</summary>
+    /// <summary>The dedicated usage command returns four tab-separated columns.</summary>
     public static UsageSnapshot Parse(string output, DateTimeOffset? nowValue = null)
     {
         var now = nowValue ?? DateTimeOffset.Now;

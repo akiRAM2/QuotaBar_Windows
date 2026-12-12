@@ -86,7 +86,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 |---|---|---|
 | Codex | `codex` | PATH。npm版は同梱のネイティブ `codex.exe` を直接使います |
 | Claude Code | `claude` | `%USERPROFILE%\.local\bin\claude.exe` またはPATH。`claude --safe-mode --tools "" --print /usage` に対応したバージョン |
-| Antigravity | `agy` | `%USERPROFILE%\.local\bin\agy.exe` またはPATH。`agy --print /usage` に対応したバージョン |
+| Antigravity | `agy` | `%USERPROFILE%\.local\bin\agy.exe` またはPATH。`agy usage` に対応したバージョン |
 
 従量課金APIの利用額やコンテキスト使用率を表示するアプリではありません。
 
@@ -100,9 +100,9 @@ Windows 11にはタスクバーへ独自の領域を埋め込む仕組み（デ�
 
 ## 使用量の取得
 
-- **Codex:** 公式CLIの `app-server --stdio` に `initialize` → `account/rateLimits/read` だけを送ります。300分と10080分の使用枠を識別します。
-- **Claude Code:** 公式CLIの非対話 `/usage` を、safe modeでツールをすべて無効にし、専用作業フォルダーで実行します。Windows版CLIの `Nov 30, 4:39pm (Asia/Tokyo)` 形式のリセット日時にも対応しています。ログイン状態は `claude auth status` で確認します。
-- **Antigravity:** 公式CLIの非対話 `/usage` が返す、モデル枠別の5時間・週間の残量を使います。リセット時刻が未提供の場合は推測しません。
+- **Codex:** 公式CLIの `app-server --stdio` に `initialize` → `account/rateLimits/read` だけを送ります。300分と10080分の使用枠を識別します。インストール済みデスクトップアプリを含めて `codex.exe` を探し、画面を出さずに直接起動します。Codexの取得では `.cmd`・`.bat` ランチャーを使いません。
+- **Claude Code:** 公式CLIの非対話 `/usage` を、safe modeでツールをすべて無効にし、専用作業フォルダーで実行します。取得するプロセス内だけ自動更新を無効にします。Windows版CLIの `Nov 30, 4:39pm (Asia/Tokyo)` 形式のリセット日時にも対応しています。ログイン状態は `claude auth status` で確認します。
+- **Antigravity:** 公式CLIの使用量取得専用コマンド `agy usage` が返す、モデル枠別の5時間・週間の残量を使います。取得するプロセス内だけ `AGY_CLI_DISABLE_AUTO_UPDATE=true` を設定し、自動更新とそのバージョン確認を起動しません。このCLIでは値は文字列 `true` が必要です（`1` は無効）。普段のAntigravityの更新設定は変更しません。リセット時刻が未提供の場合は推測しません。
 
 ### プライバシー
 
