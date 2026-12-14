@@ -22,6 +22,7 @@ public sealed record CliCommand(string Path)
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false),
             StandardOutputEncoding = new UTF8Encoding(false),
             StandardErrorEncoding = new UTF8Encoding(false),
         };
@@ -48,23 +49,33 @@ public static class CliLocator
     private static readonly string Home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
     /// <summary>Fixed well-known locations first, then PATH (exe before batch shims).</summary>
-    public static CliCommand? Find(string name, IEnumerable<string> preferred)
+    public static CliCommand? Find(string name, IEnumerable<string> preferred) =>
+        FindAll(name, preferred).FirstOrDefault();
+
+    public static IReadOnlyList<CliCommand> FindAll(string name, IEnumerable<string> preferred)
     {
-        foreach (var candidate in preferred)
-            if (File.Exists(candidate)) return new CliCommand(candidate);
+        var found = new List<CliCommand>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddIfExists(string candidate)
+        {
+            if (string.IsNullOrWhiteSpace(candidate)) return;
+            try
+            {
+                var full = System.IO.Path.GetFullPath(candidate);
+                if (seen.Add(full) && File.Exists(full)) found.Add(new CliCommand(full));
+            }
+            catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { }
+        }
+        foreach (var candidate in preferred) AddIfExists(candidate);
         var directories = (Environment.GetEnvironmentVariable("PATH") ?? "")
             .Split(System.IO.Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         foreach (var extension in new[] { ".exe", ".cmd", ".bat" })
             foreach (var directory in directories)
             {
-                try
-                {
-                    var path = System.IO.Path.Combine(directory.Trim('"'), name + extension);
-                    if (File.Exists(path)) return new CliCommand(path);
-                }
+                try { AddIfExists(System.IO.Path.Combine(directory.Trim('"'), name + extension)); }
                 catch (ArgumentException) { }
             }
-        return null;
+        return found;
     }
 
     public static string UserPath(params string[] parts) => System.IO.Path.Combine([Home, .. parts]);

@@ -76,8 +76,11 @@ public static class ClaudeCli
 
 public static partial class ClaudeUsageParser
 {
-    [GeneratedRegex(@"^Current (session|week \(all models\)):\s*([0-9]+(?:\.[0-9]+)?)% used(?:\s*·\s*resets (.*))?$", RegexOptions.Multiline)]
+    [GeneratedRegex(@"^Current (session|week \(all models\)):\s*([0-9]+(?:\.[0-9]+)?)% used(.*)$", RegexOptions.Multiline)]
     private static partial Regex UsageLine();
+
+    [GeneratedRegex(@"(?:^|[·•|])\s*resets\s+([^·•|]+)", RegexOptions.IgnoreCase)]
+    private static partial Regex ResetSegment();
 
     [GeneratedRegex(@"^(?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2})(?:,| at) )?(\d{1,2})(?::(\d{2}))?\s?(am|pm)(?: \(([^)]+)\))?$", RegexOptions.IgnoreCase)]
     private static partial Regex ResetText();
@@ -92,7 +95,8 @@ public static partial class ClaudeUsageParser
         {
             if (!double.TryParse(match.Groups[2].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var percent)
                 || percent is < 0 or > 100) continue;
-            var resetText = match.Groups[3].Success ? match.Groups[3].Value.Trim() : null;
+            var resetMatch = ResetSegment().Match(match.Groups[3].Value);
+            var resetText = resetMatch.Success ? resetMatch.Groups[1].Value.Trim() : null;
             var window = new UsageWindow(percent, resetText is null ? null : ResetDate(resetText, now, fallbackZone));
             if (match.Groups[1].Value == "session") five = window; else week = window;
         }

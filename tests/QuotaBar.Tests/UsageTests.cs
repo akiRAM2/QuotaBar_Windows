@@ -81,6 +81,83 @@ public class UsageTests
     }
 
     [Fact]
+    public void ClaudeParsesOutputWithElapsedSegmentBeforeReset()
+    {
+        var now = new DateTimeOffset(2026, 12, 14, 23, 30, 0, TimeSpan.FromHours(9));
+        const string output = "You are currently using your subscription to power your Claude Code usage\r\n\r\n" +
+            "Current session: 64% used · 1h 44m of 5h · resets Dec 15, 2:30am (Asia/Tokyo)\r\n" +
+            "Current week (all models): 70% used · day 6 of 7 · resets Dec 16, 9am (Asia/Tokyo)\r\n";
+        var snapshot = ClaudeUsageParser.Parse(output, now, Tokyo);
+        Assert.Equal(64, snapshot.FiveHour!.UsedPercent);
+        Assert.Equal(new DateTimeOffset(2026, 12, 15, 2, 30, 0, TimeSpan.FromHours(9)), snapshot.FiveHour.ResetsAt);
+        Assert.Equal(70, snapshot.Weekly!.UsedPercent);
+        Assert.Equal(new DateTimeOffset(2026, 12, 16, 9, 0, 0, TimeSpan.FromHours(9)), snapshot.Weekly.ResetsAt);
+    }
+
+    [Fact]
+    public void ClaudeParsesOutputWithElapsedSegmentAndNoReset()
+    {
+        const string output = "Current session: 0% used · 0m of 5h\n";
+        var snapshot = ClaudeUsageParser.Parse(output, Now, Tokyo);
+        Assert.Equal(0, snapshot.FiveHour!.UsedPercent);
+        Assert.Null(snapshot.FiveHour.ResetsAt);
+        Assert.Null(snapshot.Weekly);
+    }
+
+    [Fact]
+    public void CodexRpcParserIgnoresServerRequestsWithMatchingId()
+    {
+        Assert.False(CodexClient.TryParseRpcResponse("""{"id":1,"method":"account/chatgptAuthTokens/refresh","params":{}}""", out _, out _, out _));
+        Assert.False(CodexClient.TryParseRpcResponse("""{"method":"skills/changed","params":{}}""", out _, out _, out _));
+        Assert.True(CodexClient.TryParseRpcResponse("""{"id":1,"result":{"userAgent":"quota_bar"}}""", out var id, out var result, out var error));
+        Assert.Equal(1, id);
+        Assert.NotNull(result);
+        Assert.Null(error);
+        Assert.True(CodexClient.TryParseRpcResponse("""{"id":2,"error":{"code":-32000,"message":"temporary error"}}""", out id, out result, out error));
+        Assert.Equal(2, id);
+        Assert.Null(result);
+        Assert.NotNull(error);
+        Assert.False(CodexClient.IsAuthenticationError(error));
+        Assert.True(CodexClient.IsAuthenticationError(JsonNode.Parse("""{"message":"Unauthorized: login required"}""")));
+    }
+
+    [Fact]
+    public void CodexRetriesTransientFailureAndFallsBackOnLaunchError()
+    {
+        var first = new CliCommand("first.exe");
+        var second = new CliCommand("second.exe");
+        var expected = new UsageSnapshot(Provider.Codex, Now) { FiveHour = new(10, Now.AddHours(2)) };
+
+        var calls = 0;
+        var recovered = CodexClient.ExecuteWithRetry([first], _ =>
+        {
+            calls++;
+            if (calls == 1) throw new CodexClient.CodexTransientException("eof");
+            return expected;
+        }, TimeSpan.Zero);
+        Assert.Equal(2, calls);
+        Assert.Equal(expected, recovered);
+
+        var tried = new List<string>();
+        var fallback = CodexClient.ExecuteWithRetry([first, second], cmd =>
+        {
+            tried.Add(cmd.Path);
+            if (cmd == first) throw new CodexClient.CodexTransientException("launch failed", skipRemainingAttemptsForCandidate: true);
+            return expected;
+        }, TimeSpan.Zero);
+        Assert.Equal(["first.exe", "second.exe"], tried);
+        Assert.Equal(expected, fallback);
+
+        var authCalls = 0;
+        Assert.Throws<UsageException>(() => CodexClient.ExecuteWithRetry([first, second], _ =>
+        {
+            authCalls++;
+            throw new UsageException("login required");
+        }, TimeSpan.Zero));
+        Assert.Equal(1, authCalls);
+    }
+
+    [Fact]
     public void ClaudeResetFormats()
     {
         Assert.Equal(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero),
@@ -153,6 +230,45 @@ public class PollingAndPlacementTests
         Assert.True(schedule.IsDue(Provider.Codex, config, new HashSet<Provider>(), now.AddMinutes(5)));
         Assert.False(schedule.IsDue(Provider.Codex, config, new HashSet<Provider> { Provider.Codex }, now.AddMinutes(9)));
         Assert.False(schedule.IsDue(Provider.Claude, config with { IsEnabled = false }, new HashSet<Provider>(), now));
+    }
+
+    [Fact]
+    public void ScheduleUsesShortBackoffAfterFailureAndResetsOnSuccess()
+    {
+        var schedule = new PollingSchedule();
+        var now = DateTimeOffset.Now;
+        var config = new PollingConfiguration { IntervalMinutes = 15 };
+        var none = new HashSet<Provider>();
+
+        schedule.DidStart(Provider.Codex, now);
+        schedule.DidFail(Provider.Codex);
+        Assert.False(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(20)));
+        Assert.True(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(30)));
+
+        schedule.DidStart(Provider.Codex, now.AddSeconds(30));
+        schedule.DidFail(Provider.Codex);
+        Assert.False(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(90)));
+        Assert.True(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(150)));
+
+        schedule.DidStart(Provider.Codex, now.AddSeconds(150));
+        schedule.DidSucceed(Provider.Codex);
+        Assert.False(schedule.IsDue(Provider.Codex, config, none, now.AddMinutes(10)));
+        Assert.True(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(150).AddMinutes(15)));
+    }
+
+    [Fact]
+    public void ScheduleRefreshesSoonAfterWindowExpires()
+    {
+        var schedule = new PollingSchedule();
+        var now = DateTimeOffset.Now;
+        var config = new PollingConfiguration { IntervalMinutes = 15 };
+        var none = new HashSet<Provider>();
+        var snapshot = new UsageSnapshot(Provider.Codex, now) { FiveHour = new(80, now.AddSeconds(90)) };
+
+        schedule.DidStart(Provider.Codex, now);
+        schedule.DidSucceed(Provider.Codex);
+        Assert.False(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(80), snapshot));
+        Assert.True(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(95), snapshot));
     }
 
     [Fact]

@@ -1,3 +1,4 @@
+using System.Net.NetworkInformation;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using QuotaBar.Clients;
@@ -133,22 +134,42 @@ public sealed class UsageModel
         _timer.Tick += (_, _) => { Now = DateTimeOffset.Now; RefreshDueProviders(); Notify(); };
         _timer.Start();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
     }
 
     public void Stop()
     {
+        _started = false;
         _timer?.Stop();
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+        NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
     }
 
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode != PowerModes.Resume) return;
-        System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+        // Wait briefly after wake so Wi-Fi / network interfaces finish reconnecting.
+        ScheduleDelayedRefresh(TimeSpan.FromSeconds(5), _ => true);
+    }
+
+    private void OnNetworkAvailabilityChanged(object? sender, NetworkAvailabilityEventArgs e)
+    {
+        if (!e.IsAvailable) return;
+        ScheduleDelayedRefresh(TimeSpan.FromSeconds(3), provider => Error(provider) is not null || IsStale(provider));
+    }
+
+    private void ScheduleDelayedRefresh(TimeSpan delay, Func<Provider, bool> predicate)
+    {
+        _ = Task.Delay(delay).ContinueWith(_ =>
         {
-            foreach (var provider in ProviderInfo.All.Where(p => Configuration(p).CanAutomaticallyRefresh))
-                Refresh(provider);
-        });
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                if (!_started) return;
+                Now = DateTimeOffset.Now;
+                foreach (var provider in ProviderInfo.All.Where(p => Configuration(p).CanAutomaticallyRefresh && predicate(p)))
+                    Refresh(provider);
+            });
+        }, TaskScheduler.Default);
     }
 
     /// <summary>The refresh button updates only visible services.</summary>
@@ -173,11 +194,19 @@ public sealed class UsageModel
         {
             _snapshots[provider] = result;
             _errors[provider] = null;
+            _schedule.DidSucceed(provider);
             if (provider == Provider.Antigravity && !(result.Groups ?? []).Any(g => g.Name == AntigravityGroup))
                 _settings.AntigravityGroup = result.Groups?.FirstOrDefault()?.Name ?? AntigravityGroup;
             try { Store.Write(result); } catch { }
         }
-        else _errors[provider] = error;
+        else
+        {
+            _errors[provider] = error;
+            if (provider == Provider.Claude && authentication == ClaudeAuthentication.LoggedOut)
+                _schedule.DidSucceed(provider);
+            else
+                _schedule.DidFail(provider);
+        }
         _refreshing.Remove(provider);
         Now = DateTimeOffset.Now;
         Notify();
@@ -204,7 +233,7 @@ public sealed class UsageModel
     {
         var date = DateTimeOffset.Now;
         foreach (var provider in ProviderInfo.All)
-            if (_schedule.IsDue(provider, Configuration(provider), _refreshing, date)) Refresh(provider);
+            if (_schedule.IsDue(provider, Configuration(provider), _refreshing, date, Snapshot(provider))) Refresh(provider);
     }
 
     // ---- Derived state --------------------------------------------------------------------
@@ -228,7 +257,7 @@ public sealed class UsageModel
     public bool IsStale(Provider provider)
     {
         if (Snapshot(provider) is not { } snapshot) return false;
-        return Now - snapshot.UpdatedAt > Configuration(provider).Interval + TimeSpan.FromSeconds(60);
+        return Now - snapshot.UpdatedAt > Configuration(provider).Interval + TimeSpan.FromSeconds(90);
     }
 
     public void ReloadClaudeFromStore()

@@ -27,16 +27,43 @@ public sealed record PollingConfiguration
 
 public sealed class PollingSchedule
 {
-    private readonly Dictionary<Provider, DateTimeOffset> _lastAttempts = [];
+    private static readonly TimeSpan[] RetryDelays = [TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5)];
+    private static readonly TimeSpan ExpiredRefreshCooldown = TimeSpan.FromSeconds(60);
 
-    public bool IsDue(Provider provider, PollingConfiguration configuration, ISet<Provider> inFlight, DateTimeOffset now)
+    private readonly Dictionary<Provider, DateTimeOffset> _lastAttempts = [];
+    private readonly Dictionary<Provider, int> _failures = [];
+
+    public bool IsDue(Provider provider, PollingConfiguration configuration, ISet<Provider> inFlight, DateTimeOffset now,
+        UsageSnapshot? snapshot = null)
     {
         if (!configuration.CanAutomaticallyRefresh || inFlight.Contains(provider)) return false;
         if (!_lastAttempts.TryGetValue(provider, out var last)) return true;
-        return now - last >= configuration.Interval;
+        var elapsed = now - last;
+        if (elapsed >= NextInterval(provider, configuration)) return true;
+        // Refresh soon after a window passes its reset timestamp instead of waiting for the full polling interval.
+        if (_failures.GetValueOrDefault(provider) == 0 && HasExpiredWindow(snapshot, now) && elapsed >= ExpiredRefreshCooldown)
+            return true;
+        return false;
     }
 
     public void DidStart(Provider provider, DateTimeOffset date) => _lastAttempts[provider] = date;
+
+    public void DidSucceed(Provider provider) => _failures.Remove(provider);
+
+    public void DidFail(Provider provider) => _failures[provider] = _failures.GetValueOrDefault(provider) + 1;
+
+    private TimeSpan NextInterval(Provider provider, PollingConfiguration configuration)
+    {
+        if (_failures.TryGetValue(provider, out var failures) && failures > 0 && failures <= RetryDelays.Length)
+        {
+            var retry = RetryDelays[failures - 1];
+            return retry < configuration.Interval ? retry : configuration.Interval;
+        }
+        return configuration.Interval;
+    }
+
+    private static bool HasExpiredWindow(UsageSnapshot? snapshot, DateTimeOffset now) =>
+        snapshot is not null && (snapshot.FiveHour?.IsExpired(now) == true || snapshot.Weekly?.IsExpired(now) == true);
 }
 
 /// <summary>Remaining-percentage boundaries (inclusive) for yellow and red. Always 0 ≤ red &lt; yellow ≤ 100.</summary>
