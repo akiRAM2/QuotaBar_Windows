@@ -11,7 +11,6 @@ namespace QuotaBar.Clients;
 public sealed class CodexClient
 {
     private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(25);
-    private static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromMilliseconds(1500);
 
     public static CliCommand? Executable() => Executables().FirstOrDefault();
 
@@ -82,37 +81,28 @@ public sealed class CodexClient
         if (candidates.Count == 0)
             throw new UsageException("Codexの実行ファイル（codex.exe）が見つかりません。CodexアプリまたはCLIをインストールしてログインしてください。");
         var limit = timeout ?? DefaultTimeout;
-        return ExecuteWithRetry(candidates, command => FetchOnce(command, limit), DefaultRetryDelay);
+        return ExecuteWithLaunchFallback(candidates, command => FetchOnce(command, limit));
     }
 
-    internal static UsageSnapshot ExecuteWithRetry(
+    internal static UsageSnapshot ExecuteWithLaunchFallback(
         IReadOnlyList<CliCommand> candidates,
-        Func<CliCommand, UsageSnapshot> attempt,
-        TimeSpan retryDelay,
-        int maxAttemptsPerCandidate = 2)
+        Func<CliCommand, UsageSnapshot> attempt)
     {
-        Exception? lastError = null;
+        CodexLaunchException? lastLaunchError = null;
         foreach (var candidate in candidates)
         {
-            for (var i = 0; i < maxAttemptsPerCandidate; i++)
+            try
             {
-                try
-                {
-                    return attempt(candidate);
-                }
-                catch (CodexTransientException e)
-                {
-                    lastError = e;
-                    // Launch errors (e.g. stale MSIX package during update) fall back to the next binary right away.
-                    if (e.SkipRemainingAttemptsForCandidate) break;
-                    if (i + 1 < maxAttemptsPerCandidate && retryDelay > TimeSpan.Zero)
-                        Thread.Sleep(retryDelay);
-                }
+                return attempt(candidate);
+            }
+            catch (CodexLaunchException e)
+            {
+                // Fall back to the next binary only when this binary could not be started at all.
+                lastLaunchError = e;
             }
         }
-        throw lastError is CodexTransientException transient
-            ? new UsageException(transient.Message)
-            : new UsageException("Codexとの接続が終了しました。CLIのログイン・設定を確認してください。");
+        throw new UsageException(lastLaunchError?.Message
+            ?? "Codexの起動に失敗しました。CodexアプリまたはCLIの状態を確認してください。");
     }
 
     internal static bool TryParseRpcResponse(string line, out int id, out JsonObject? result, out JsonNode? error)
@@ -133,21 +123,6 @@ public sealed class CodexClient
         return result is not null || error is not null;
     }
 
-    internal static bool IsAuthenticationError(JsonNode? error)
-    {
-        if (error is null) return false;
-        var text = error.ToJsonString();
-        return text.Contains("unauthorized", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("unauthenticated", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("not logged in", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("login required", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("sign in", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("signed out", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("auth required", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("invalid_token", StringComparison.OrdinalIgnoreCase)
-            || text.Contains("token expired", StringComparison.OrdinalIgnoreCase);
-    }
-
     private static UsageSnapshot FetchOnce(CliCommand command, TimeSpan timeout)
     {
         Directory.CreateDirectory(CliProcess.WorkspaceDirectory);
@@ -159,9 +134,7 @@ public sealed class CodexClient
         }
         catch (Exception e) when (e is Win32Exception or IOException or UnauthorizedAccessException)
         {
-            throw new CodexTransientException(
-                "Codexの起動に失敗しました。CodexアプリまたはCLIの状態を確認してください。",
-                skipRemainingAttemptsForCandidate: true);
+            throw new CodexLaunchException("Codexの起動に失敗しました。CodexアプリまたはCLIの状態を確認してください。");
         }
         process.BeginErrorReadLine();
         var input = process.StandardInput;
@@ -179,23 +152,19 @@ public sealed class CodexClient
                     ["id"] = 1, ["method"] = "initialize",
                     ["params"] = new JsonObject
                     {
-                        ["clientInfo"] = new JsonObject { ["name"] = "quota_bar", ["title"] = "QuotaBar", ["version"] = "1.0.4" }
+                        ["clientInfo"] = new JsonObject { ["name"] = "quota_bar", ["title"] = "QuotaBar", ["version"] = "1.0.5" }
                     }
                 });
                 long total = 0;
                 while (true)
                 {
                     var line = await process.StandardOutput.ReadLineAsync(cts.Token)
-                        ?? throw new CodexTransientException("Codexとの接続が終了しました。CLIのログイン・設定を確認してください。");
+                        ?? throw new UsageException("Codexとの接続が終了しました。CLIのログイン・設定を確認してください。");
                     total += line.Length;
                     if (total > 4_194_304) throw new UsageException("Codexの応答サイズが上限を超えました。");
                     if (!TryParseRpcResponse(line, out var id, out var result, out var error)) continue;
                     if (error is not null)
-                    {
-                        if (IsAuthenticationError(error))
-                            throw new UsageException("使用枠を取得できませんでした。ターミナルで codex login の状態を確認してください。");
-                        throw new CodexTransientException("Codexから使用枠を取得できませんでした。接続やログイン状態を確認してください。");
-                    }
+                        throw new UsageException("使用枠を取得できませんでした。ターミナルで codex login の状態を確認してください。");
                     if (id == 1)
                     {
                         Send(new JsonObject { ["method"] = "initialized" });
@@ -210,11 +179,11 @@ public sealed class CodexClient
             try { return reading.GetAwaiter().GetResult(); }
             catch (OperationCanceledException)
             {
-                throw new CodexTransientException("Codexの取得がタイムアウトしました。接続を確認して再更新してください。");
+                throw new UsageException("Codexの取得がタイムアウトしました。接続を確認して再更新してください。");
             }
             catch (IOException)
             {
-                throw new CodexTransientException("Codexとの接続が終了しました。CLIのログイン・設定を確認してください。");
+                throw new UsageException("Codexとの接続が終了しました。CLIのログイン・設定を確認してください。");
             }
         }
         finally
@@ -224,8 +193,5 @@ public sealed class CodexClient
         }
     }
 
-    internal sealed class CodexTransientException(string message, bool skipRemainingAttemptsForCandidate = false) : Exception(message)
-    {
-        public bool SkipRemainingAttemptsForCandidate { get; } = skipRemainingAttemptsForCandidate;
-    }
+    internal sealed class CodexLaunchException(string message) : Exception(message);
 }

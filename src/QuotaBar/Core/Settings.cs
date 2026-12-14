@@ -27,7 +27,7 @@ public sealed record PollingConfiguration
 
 public sealed class PollingSchedule
 {
-    private static readonly TimeSpan[] RetryDelays = [TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5)];
+    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan ExpiredRefreshCooldown = TimeSpan.FromSeconds(60);
 
     private readonly Dictionary<Provider, DateTimeOffset> _lastAttempts = [];
@@ -40,8 +40,8 @@ public sealed class PollingSchedule
         if (!_lastAttempts.TryGetValue(provider, out var last)) return true;
         var elapsed = now - last;
         if (elapsed >= NextInterval(provider, configuration)) return true;
-        // Refresh soon after a window passes its reset timestamp instead of waiting for the full polling interval.
-        if (_failures.GetValueOrDefault(provider) == 0 && HasExpiredWindow(snapshot, now) && elapsed >= ExpiredRefreshCooldown)
+        // Refresh once after a pre-reset snapshot passes its reset time; avoid repeated refreshes if the server still returns an old reset.
+        if (_failures.GetValueOrDefault(provider) == 0 && HasNewlyExpiredWindow(snapshot, now) && elapsed >= ExpiredRefreshCooldown)
             return true;
         return false;
     }
@@ -54,16 +54,21 @@ public sealed class PollingSchedule
 
     private TimeSpan NextInterval(Provider provider, PollingConfiguration configuration)
     {
-        if (_failures.TryGetValue(provider, out var failures) && failures > 0 && failures <= RetryDelays.Length)
-        {
-            var retry = RetryDelays[failures - 1];
-            return retry < configuration.Interval ? retry : configuration.Interval;
-        }
+        // Retry once after a transient failure; if it fails again, return to the normal polling interval.
+        if (_failures.GetValueOrDefault(provider) == 1)
+            return RetryDelay < configuration.Interval ? RetryDelay : configuration.Interval;
         return configuration.Interval;
     }
 
-    private static bool HasExpiredWindow(UsageSnapshot? snapshot, DateTimeOffset now) =>
-        snapshot is not null && (snapshot.FiveHour?.IsExpired(now) == true || snapshot.Weekly?.IsExpired(now) == true);
+    private static bool HasNewlyExpiredWindow(UsageSnapshot? snapshot, DateTimeOffset now)
+    {
+        if (snapshot is null) return false;
+        return IsNewlyExpired(snapshot.FiveHour, snapshot.UpdatedAt, now)
+            || IsNewlyExpired(snapshot.Weekly, snapshot.UpdatedAt, now);
+    }
+
+    private static bool IsNewlyExpired(UsageWindow? window, DateTimeOffset updatedAt, DateTimeOffset now) =>
+        window?.ResetsAt is { } reset && updatedAt < reset && reset <= now;
 }
 
 /// <summary>Remaining-percentage boundaries (inclusive) for yellow and red. Always 0 ≤ red &lt; yellow ≤ 100.</summary>

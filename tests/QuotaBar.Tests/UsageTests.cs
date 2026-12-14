@@ -117,44 +117,32 @@ public class UsageTests
         Assert.Equal(2, id);
         Assert.Null(result);
         Assert.NotNull(error);
-        Assert.False(CodexClient.IsAuthenticationError(error));
-        Assert.True(CodexClient.IsAuthenticationError(JsonNode.Parse("""{"message":"Unauthorized: login required"}""")));
     }
 
     [Fact]
-    public void CodexRetriesTransientFailureAndFallsBackOnLaunchError()
+    public void CodexFallsBackOnlyOnLaunchError()
     {
         var first = new CliCommand("first.exe");
         var second = new CliCommand("second.exe");
         var expected = new UsageSnapshot(Provider.Codex, Now) { FiveHour = new(10, Now.AddHours(2)) };
 
-        var calls = 0;
-        var recovered = CodexClient.ExecuteWithRetry([first], _ =>
-        {
-            calls++;
-            if (calls == 1) throw new CodexClient.CodexTransientException("eof");
-            return expected;
-        }, TimeSpan.Zero);
-        Assert.Equal(2, calls);
-        Assert.Equal(expected, recovered);
-
         var tried = new List<string>();
-        var fallback = CodexClient.ExecuteWithRetry([first, second], cmd =>
+        var fallback = CodexClient.ExecuteWithLaunchFallback([first, second], cmd =>
         {
             tried.Add(cmd.Path);
-            if (cmd == first) throw new CodexClient.CodexTransientException("launch failed", skipRemainingAttemptsForCandidate: true);
+            if (cmd == first) throw new CodexClient.CodexLaunchException("launch failed");
             return expected;
-        }, TimeSpan.Zero);
+        });
         Assert.Equal(["first.exe", "second.exe"], tried);
         Assert.Equal(expected, fallback);
 
-        var authCalls = 0;
-        Assert.Throws<UsageException>(() => CodexClient.ExecuteWithRetry([first, second], _ =>
+        var runtimeTried = new List<string>();
+        Assert.Throws<UsageException>(() => CodexClient.ExecuteWithLaunchFallback([first, second], cmd =>
         {
-            authCalls++;
-            throw new UsageException("login required");
-        }, TimeSpan.Zero));
-        Assert.Equal(1, authCalls);
+            runtimeTried.Add(cmd.Path);
+            throw new UsageException("connection closed");
+        }));
+        Assert.Equal(["first.exe"], runtimeTried);
     }
 
     [Fact]
@@ -233,42 +221,57 @@ public class PollingAndPlacementTests
     }
 
     [Fact]
-    public void ScheduleUsesShortBackoffAfterFailureAndResetsOnSuccess()
+    public void ScheduleRetriesOnceAfterFailureThenReturnsToNormalInterval()
     {
         var schedule = new PollingSchedule();
         var now = DateTimeOffset.Now;
         var config = new PollingConfiguration { IntervalMinutes = 15 };
         var none = new HashSet<Provider>();
 
+        // 1st failure -> retry once after 30s.
         schedule.DidStart(Provider.Codex, now);
         schedule.DidFail(Provider.Codex);
         Assert.False(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(20)));
         Assert.True(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(30)));
 
-        schedule.DidStart(Provider.Codex, now.AddSeconds(30));
+        // 2nd failure -> back to normal 15-minute interval (no further short retries).
+        var retryAt = now.AddSeconds(30);
+        schedule.DidStart(Provider.Codex, retryAt);
         schedule.DidFail(Provider.Codex);
-        Assert.False(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(90)));
-        Assert.True(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(150)));
+        Assert.False(schedule.IsDue(Provider.Codex, config, none, retryAt.AddMinutes(5)));
+        Assert.False(schedule.IsDue(Provider.Codex, config, none, retryAt.AddMinutes(14)));
+        Assert.True(schedule.IsDue(Provider.Codex, config, none, retryAt.AddMinutes(15)));
 
-        schedule.DidStart(Provider.Codex, now.AddSeconds(150));
+        // Success resets failure state.
+        var recoveredAt = retryAt.AddMinutes(15);
+        schedule.DidStart(Provider.Codex, recoveredAt);
         schedule.DidSucceed(Provider.Codex);
-        Assert.False(schedule.IsDue(Provider.Codex, config, none, now.AddMinutes(10)));
-        Assert.True(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(150).AddMinutes(15)));
+        Assert.False(schedule.IsDue(Provider.Codex, config, none, recoveredAt.AddMinutes(10)));
+        Assert.True(schedule.IsDue(Provider.Codex, config, none, recoveredAt.AddMinutes(15)));
     }
 
     [Fact]
-    public void ScheduleRefreshesSoonAfterWindowExpires()
+    public void ScheduleRefreshesOnceAfterWindowExpiresWithoutLooping()
     {
         var schedule = new PollingSchedule();
         var now = DateTimeOffset.Now;
         var config = new PollingConfiguration { IntervalMinutes = 15 };
         var none = new HashSet<Provider>();
-        var snapshot = new UsageSnapshot(Provider.Codex, now) { FiveHour = new(80, now.AddSeconds(90)) };
+        var resetAt = now.AddSeconds(90);
+        var preResetSnapshot = new UsageSnapshot(Provider.Codex, now) { FiveHour = new(80, resetAt) };
 
         schedule.DidStart(Provider.Codex, now);
         schedule.DidSucceed(Provider.Codex);
-        Assert.False(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(80), snapshot));
-        Assert.True(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(95), snapshot));
+        Assert.False(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(80), preResetSnapshot));
+        Assert.True(schedule.IsDue(Provider.Codex, config, none, now.AddSeconds(95), preResetSnapshot));
+
+        // If the post-reset refresh still returns the old reset timestamp, wait for the normal interval instead of looping.
+        var postResetAt = now.AddSeconds(95);
+        var staleServerSnapshot = new UsageSnapshot(Provider.Codex, postResetAt) { FiveHour = new(80, resetAt) };
+        schedule.DidStart(Provider.Codex, postResetAt);
+        schedule.DidSucceed(Provider.Codex);
+        Assert.False(schedule.IsDue(Provider.Codex, config, none, postResetAt.AddSeconds(90), staleServerSnapshot));
+        Assert.True(schedule.IsDue(Provider.Codex, config, none, postResetAt.AddMinutes(15), staleServerSnapshot));
     }
 
     [Fact]
