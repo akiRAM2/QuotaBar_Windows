@@ -82,7 +82,7 @@ public static partial class ClaudeUsageParser
     [GeneratedRegex(@"(?:^|[·•|])\s*resets\s+([^·•|]+)", RegexOptions.IgnoreCase)]
     private static partial Regex ResetSegment();
 
-    [GeneratedRegex(@"^(?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2})(?:,| at) )?(\d{1,2})(?::(\d{2}))?\s?(am|pm)(?: \(([^)]+)\))?$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(?:(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2})(?:, (?<year>[0-9]{4}))?(?:,| at) )?(\d{1,2})(?::(\d{2}))?\s?(am|pm)(?: \(([^)]+)\))?$", RegexOptions.IgnoreCase)]
     private static partial Regex ResetText();
 
     private static readonly string[] Months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -106,7 +106,7 @@ public static partial class ClaudeUsageParser
     }
 
     /// <summary>
-    /// /usage prints English dates without a year, e.g. "Nov 30, 4:39pm (Asia/Tokyo)" or "8pm".
+    /// /usage may include the year for resets across New Year, e.g. "Jan 1, 2027, 7am (Asia/Tokyo)".
     /// Without a zone name the CLI uses the machine's local time.
     /// </summary>
     public static DateTimeOffset? ResetDate(string text, DateTimeOffset now, TimeZoneInfo? fallbackZone = null)
@@ -122,6 +122,12 @@ public static partial class ClaudeUsageParser
         var local = TimeZoneInfo.ConvertTime(now, zone);
         int year = local.Year, month = local.Month, day = local.Day;
         var explicitDay = match.Groups[1].Success;
+        var explicitYear = match.Groups["year"];
+        if (explicitYear.Success)
+        {
+            year = int.Parse(explicitYear.Value, CultureInfo.InvariantCulture);
+            if (year == 0) return null;
+        }
         if (explicitDay)
         {
             month = Array.IndexOf(Months, match.Groups[1].Value.ToLowerInvariant()) + 1;
@@ -136,7 +142,7 @@ public static partial class ClaudeUsageParser
 
         DateTimeOffset Build(DateTime wall) => new(wall, zone.GetUtcOffset(wall));
         var result = Build(new DateTime(year, month, day, hour, minute, 0, DateTimeKind.Unspecified));
-        if (explicitDay && result < now.AddDays(-31))
+        if (explicitDay && !explicitYear.Success && result < now.AddDays(-31))
             result = Build(result.DateTime.AddYears(1));
         else if (!explicitDay && result < now.AddSeconds(-120))
             result = Build(result.DateTime.AddDays(1));
