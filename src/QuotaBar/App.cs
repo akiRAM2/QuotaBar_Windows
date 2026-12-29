@@ -109,6 +109,8 @@ public sealed class App : Application
             model.ReplacePreviewSnapshot(new UsageSnapshot(Provider.Claude, now)
             { FiveHour = new(100, now.AddSeconds(3780)), Weekly = new(99.7, now.AddSeconds(142_200)) });
         }
+        if (args.Contains("--update-preview"))
+            model.SetPreviewUpdate(new AvailableUpdate("v9.99", new Uri($"https://github.com/{UpdateCheck.Repository}/releases/latest")));
         if (args.Contains("--hide-all"))
             foreach (var provider in ProviderInfo.All)
                 model.SetConfiguration(provider, new PollingConfiguration { IsEnabled = false });

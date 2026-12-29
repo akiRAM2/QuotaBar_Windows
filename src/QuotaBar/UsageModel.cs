@@ -133,6 +133,7 @@ public sealed class UsageModel
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
         _timer.Tick += (_, _) => { Now = DateTimeOffset.Now; RefreshDueProviders(); Notify(); };
         _timer.Start();
+        CheckForUpdate();
         SystemEvents.PowerModeChanged += OnPowerModeChanged;
         NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
     }
@@ -144,6 +145,23 @@ public sealed class UsageModel
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
     }
+
+    /// <summary>A newer GitHub release than this build, if one was found.</summary>
+    public AvailableUpdate? AvailableUpdate { get; private set; }
+
+    /// <summary>Runs once, when the app starts.</summary>
+    private async void CheckForUpdate()
+    {
+        if (_isPreview) return;
+        try
+        {
+            var update = await UpdateCheck.FetchAsync();
+            if (update != AvailableUpdate) { AvailableUpdate = update; Notify(); }
+        }
+        catch { /* Offline or rate-limited: the next start checks again. */ }
+    }
+
+    internal void SetPreviewUpdate(AvailableUpdate? update) => AvailableUpdate = update;
 
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {

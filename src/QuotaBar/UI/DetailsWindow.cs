@@ -166,6 +166,7 @@ public sealed class DetailsWindow : Window
 
         _root = new StackPanel { Margin = new Thickness(19) };
         _root.Children.Add(Header());
+        _root.Children.Add(UpdateNotice());
         _root.Children.Add(Gap(CardGap));
         _root.Children.Add(ModePicker());
         _root.Children.Add(Gap(CardGap));
@@ -260,6 +261,35 @@ public sealed class DetailsWindow : Window
         Grid.SetColumn(options, 2);
         grid.Children.Add(options);
         return grid;
+    }
+
+    /// <summary>Shown only when GitHub has a newer release than this build.</summary>
+    private FrameworkElement UpdateNotice()
+    {
+        var p = _palette;
+        var text = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = p.B(p.Primary) };
+        var box = new Border
+        {
+            Margin = new Thickness(0, CardGap, 0, 0), Padding = new Thickness(12, 9, 12, 9), CornerRadius = new CornerRadius(10),
+            Background = p.B(p.Accent, 0.12), BorderBrush = p.B(p.Accent, 0.45), BorderThickness = new Thickness(1),
+            Child = text,
+        };
+        _updaters.Add(() =>
+        {
+            var update = _model.AvailableUpdate;
+            box.Visibility = update is null ? Visibility.Collapsed : Visibility.Visible;
+            if (update is null) return;
+            text.Inlines.Clear();
+            text.Inlines.Add(new System.Windows.Documents.Run($"新しい版 {update.Tag} があります（いまは {UpdateCheck.Tag(UpdateCheck.Current)}）") { FontWeight = FontWeights.SemiBold });
+            text.Inlines.Add(new System.Windows.Documents.LineBreak());
+            var link = new System.Windows.Documents.Hyperlink(new System.Windows.Documents.Run("リリースページを開く ↗"))
+            {
+                NavigateUri = update.Page, Foreground = p.B(p.Accent), TextDecorations = null,
+            };
+            link.RequestNavigate += (_, e) => Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true });
+            text.Inlines.Add(link);
+        });
+        return box;
     }
 
     private void OptionsMenu(Button anchor)
@@ -1011,6 +1041,7 @@ public sealed class DetailsWindow : Window
         };
         hyperlink.RequestNavigate += (_, e) => Process.Start(new ProcessStartInfo(e.Uri.AbsoluteUri) { UseShellExecute = true });
         link.Inlines.Add(hyperlink);
+        link.Inlines.Add(new System.Windows.Documents.Run($"  {UpdateCheck.Tag(UpdateCheck.Current)}") { Foreground = p.B(p.Secondary) });
         dock.Children.Add(link);
         return dock;
     }
