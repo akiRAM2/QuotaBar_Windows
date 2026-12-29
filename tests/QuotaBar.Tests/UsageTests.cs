@@ -157,6 +157,18 @@ public class UsageTests
     }
 
     [Fact]
+    public void ClaudeParsesSessionWithoutYearAndWeekWithYear()
+    {
+        var now = new DateTimeOffset(2026, 12, 28, 20, 0, 0, TimeSpan.FromHours(9));
+        const string output = "Current session: 4% used · 2h 10m of 5h · resets Dec 28, 10:50pm (Asia/Tokyo)\r\n" +
+            "Current week (all models): 6% used · day 3 of 7 · resets Jan 2, 2027, 8pm (Asia/Tokyo)\r\n";
+        var snapshot = ClaudeUsageParser.Parse(output, now, Tokyo);
+        Assert.Equal(new DateTimeOffset(2026, 12, 28, 22, 50, 0, TimeSpan.FromHours(9)), snapshot.FiveHour!.ResetsAt);
+        Assert.Equal(6, snapshot.Weekly!.UsedPercent);
+        Assert.Equal(new DateTimeOffset(2027, 1, 2, 20, 0, 0, TimeSpan.FromHours(9)), snapshot.Weekly.ResetsAt);
+    }
+
+    [Fact]
     public void ClaudeResetFormats()
     {
         Assert.Equal(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero),

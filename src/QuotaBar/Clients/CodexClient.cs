@@ -152,7 +152,7 @@ public sealed class CodexClient
                     ["id"] = 1, ["method"] = "initialize",
                     ["params"] = new JsonObject
                     {
-                        ["clientInfo"] = new JsonObject { ["name"] = "quota_bar", ["title"] = "QuotaBar", ["version"] = "1.0.5" }
+                        ["clientInfo"] = new JsonObject { ["name"] = "quota_bar", ["title"] = "QuotaBar", ["version"] = "1.0.6" }
                     }
                 });
                 long total = 0;
